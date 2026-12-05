@@ -4,14 +4,14 @@ import io
 import json
 import tempfile
 import unittest
-from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
 from openpyxl import load_workbook
 
-from editor import import_response_file
+from editor import check_response_draft, import_response_file
 from main import run
+from member_attributes import apply_member_attributes
 from models import HourCaps, Volunteer
 from policy import DEFAULT_OBJECTIVE_ORDER, validate_objective_order
 from solver import solve_schedule
@@ -54,6 +54,28 @@ class ReleaseWorkflowTests(unittest.TestCase):
         filename = import_response_file(self.config, "Block Form.csv", responses("N/A"))
         self.assertTrue(filename.startswith("inputs/"))
         self.assertEqual((self.root / filename).read_bytes(), responses("N/A"))
+
+    def test_check_response_draft_requires_no_saved_provider_config(self):
+        self.config.write_text("{}")
+        draft = {"form_csv": "responses.csv", "block_start": str(D), "block_end": str(D)}
+        self.assertEqual(check_response_draft(self.config, draft), 1)
+        draft["block_end"] = "2026-09-20"
+        with self.assertRaisesRegex(ValueError, "Invalid block dates"):
+            check_response_draft(self.config, draft)
+
+    def test_roster_name_uses_email_and_flags_unconfirmed_matches(self):
+        roster = self.root / "roster.csv"
+        roster.write_text(
+            "BrownEmail,Full Name,PrimaryStatus\nexample@example.com,Canonical Example,Primary\n"
+            "other@example.com,Similar Example,Primary\n"
+        )
+        member = Volunteer("Alternate", "Example", " EXAMPLE@example.com ")
+        unmatched = Volunteer("Similar", "Example", "different@example.com")
+        warnings = apply_member_attributes(roster, [member, unmatched])
+        self.assertEqual(member.full_name, "Canonical Example")
+        self.assertEqual(member.attributes["PrimaryStatus"], "Primary")
+        self.assertEqual(unmatched.email, "different@example.com")
+        self.assertIn("Possible roster email(s) to confirm: other@example.com", warnings[1])
 
     def test_preflight_reports_all_bad_conflicts_without_solving(self):
         source = self.root / "responses.csv"

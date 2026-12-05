@@ -26,7 +26,7 @@ containing its single CSV. In the editor, open **Policy settings** and use
 fills the configuration path. Save to use this copy. You can also type a path
 relative to the chosen config file or an absolute path.
 
-Use **Check inputs** after saving. Preflight checks the file and the saved block
+Use **Check response file** with your selected dates to catch response issues before finishing setup. Use **Check inputs** after saving. Preflight checks the file and the saved block
 dates, reports response issues together by row and member, checks forced crews,
 and tests the output locations. Correct the affected response rows, select the
 new file, and save before checking again. Class conflict fields accept blank,
@@ -291,7 +291,7 @@ Every active ambulance shift includes all volunteer seats, including unassigned
 seats. Weekday AM/PM shifts have two seats, ordinary nights have three, and
 Friday/Saturday nights and Saturday/Sunday days have four. The supervisor is
 additional. ALS C1 requires an EVDT; BLS C1 can be filled by a crew member.
-Campus Response seats use `CR`. Closed shifts do not produce rows.
+Campus Response seats use `CR` and the seat labels `D1`, `D2`, and higher labels when configured. Closed shifts do not produce rows.
 
 Shift IDs use the calendar date (MMDD) and a stable seat suffix: C1 through C4
 for ambulance seats, including the Driver row shown as C1 in the sheet. Review

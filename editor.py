@@ -21,7 +21,7 @@ from configuration import load_config
 from forces import crew_options, load_volunteers, validate_forced_crews
 from models import all_shift_keys, block_dates
 from main import preflight
-from parse_form import COL_EMAIL, COL_EMAIL_FALLBACK, COL_ROLE, COL_TIMESTAMP, read_response_rows
+from parse_form import COL_EMAIL, COL_EMAIL_FALLBACK, COL_ROLE, COL_TIMESTAMP, load_all_responses, read_response_rows
 from policy import (CUSTOM_PRIORITY_CATALOG, DEFAULT_OBJECTIVE_ORDER, HARD_REQUIREMENT_CATALOG,
                     OBJECTIVE_LABELS, validate_custom_priorities, validate_hard_requirements,
                     validate_objective_order)
@@ -253,6 +253,17 @@ def import_response_file(config_path: Path, name: str, data: bytes) -> str:
     return destination.relative_to(config_path.parent).as_posix()
 
 
+def check_response_draft(config_path: Path, request: dict) -> int:
+    _dates_and_keys(request)
+    file_path = request.get("form_csv")
+    if not isinstance(file_path, str) or not file_path.strip():
+        raise EditorError("Choose the downloaded response CSV or ZIP first.")
+    start = date.fromisoformat(request["block_start"])
+    end = date.fromisoformat(request["block_end"])
+    people = load_all_responses(config_path.parent / file_path, start, end)
+    return sum(map(len, people))
+
+
 def make_handler(config_path: Path, token: str):
     html = (ROOT / "editor.html").read_bytes()
 
@@ -351,7 +362,7 @@ def make_handler(config_path: Path, token: str):
                     return self._json(200, {"path": relative})
                 except (OSError, ValueError) as exc:
                     return self._json(400, {"error": str(exc)})
-            if route != "/api/save":
+            if route not in ("/api/save", "/api/check-responses"):
                 return self._json(404, {"error": "Not found"})
             if self.headers.get("Content-Type", "").split(";", 1)[0] != "application/json":
                 return self._json(415, {"error": "Expected JSON"})
@@ -362,6 +373,8 @@ def make_handler(config_path: Path, token: str):
                 payload = json.loads(self.rfile.read(length))
                 if not isinstance(payload, dict):
                     raise EditorError("Expected a JSON object")
+                if route == "/api/check-responses":
+                    return self._json(200, {"members": check_response_draft(config_path, payload)})
                 backup = save_config(config_path, payload.get("version"), payload.get("config"))
                 _, version = read_config(config_path)
                 self._json(200, {"ok": True, "backup": str(backup), "version": version})

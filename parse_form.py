@@ -459,7 +459,7 @@ def read_response_rows(path, *, data=None) -> list[list[str]]:
         raise ValueError(f"Response file not found: {path}. Select the actual downloaded .csv or .zip in the editor.") from exc
     except PermissionError as exc:
         raise ValueError(f"Cannot read {path}: {exc.strerror}. Use a folder Terminal can access or allow Downloads access in macOS Privacy & Security.") from exc
-    except (UnicodeError, csv.Error, zipfile.BadZipFile) as exc:
+    except (UnicodeError, csv.Error, zipfile.BadZipFile, RuntimeError) as exc:
         raise ValueError(f"Cannot read {path.name} as a Google Forms CSV or ZIP: {exc}. Download the responses again.") from exc
     if not rows or not any(rows[0]):
         raise ValueError(f"{path.name} is empty. Download the completed form responses.")
@@ -487,7 +487,7 @@ def load_all_responses(
                             "Check the dates and select the response export for this block.")
     ambulance_dates = {d for field in ("emt_day", "emt_night", "emt_weekend", "emt_week") for d in maps[field].values()}
     missing_dates = sorted((active_ambulance_dates or set()) - ambulance_dates)
-    if missing_dates:
+    if missing_dates and ambulance_dates:
         setup_errors.append(f"The response export has no ambulance columns for {', '.join(map(str, missing_dates))}. "
                             "Check the dates and the form download.")
     if setup_errors:

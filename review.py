@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import date
+from datetime import date, datetime
 
 from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
@@ -39,7 +39,11 @@ def read_reviewed_schedule(path, config, people):
                 continue
             service, day, shift, label, requires, email, _, _ = row
             try:
-                key = service, (date.fromisoformat(day), shift), label
+                if isinstance(day, datetime):
+                    day = day.date()
+                if not isinstance(day, date):
+                    day = date.fromisoformat(day)
+                key = service, (day, shift), label
                 seat = expected.get(key)
             except (ValueError, TypeError):
                 seat = None

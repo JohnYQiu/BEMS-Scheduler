@@ -21,8 +21,11 @@ case "$mode" in
      read -r confirm || exit 1
      [[ "$confirm" == EXPORT ]] || { printf 'Canceled; no schedule was run.\n'; exit 0; }
      "$project/.venv/bin/python" "$project/main.py" "$config" ;;
-  4) printf 'Path to the saved review workbook (or drag the file into this window): '
+  4) printf 'Press Return to choose the review workbook, or enter its path: '
      read -r reviewed || exit 1
+     if [[ -z "$reviewed" ]]; then
+       reviewed=$(osascript -e 'POSIX path of (choose file with prompt "Choose the saved review workbook")') || exit 1
+     fi
      if [[ ! -f "$reviewed" ]]; then
        reviewed=${reviewed% }
        reviewed=${reviewed//\\ / }

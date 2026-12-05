@@ -12,7 +12,7 @@
 <header class="top"><div class="shell top-inner"><span class="brand">BEMS / Scheduler</span><small>Local block planning workspace</small></div></header>
 <div class="hero"><div class="shell hero-inner"><div><p class="eyebrow">Officer workspace</p><h1>Set the rules for your next block.</h1><p class="lead">Choose block dates, enter the supervisor's ALS/BLS coverage, adjust supported policy settings, then save a local configuration for the scheduler.</p><div class="hero-actions"><a class="button primary" href="#dates">Start with block dates ↓</a><a class="button" href="#how-it-works">How it works</a></div></div><div class="path-card"><strong>Your path from inputs to schedule</strong><ol><li>Download availability from Google Forms.</li><li>Set dates, coverage, and policy here.</li><li>Run the Python scheduler and review its output.</li></ol></div></div></div>
 <div id="statusbar" class="statusbar"><div class="shell status-inner"><p id="status" role="status" aria-live="polite">Loading configuration…</p><span id="progress" class="progress">Waiting for local config</span></div></div>
-<div class="shell layout"><nav class="side" aria-label="Editor sections"><strong>On this page</strong><a href="#dates">1. Dates</a><a href="#coverage">2. ALS/BLS coverage</a><a href="#settings-section">3. Policy settings</a><a href="#crews">4. Forced crews</a><a href="#rules">5. Supported rules</a><a href="#priorities-section">6. Priorities</a><a href="#save-section">Save</a><a href="#how-it-works">How it works</a></nav><main class="content">
+<div class="shell layout"><nav class="side" aria-label="Editor sections"><strong>On this page</strong><a href="#dates">1. Dates</a><a href="#settings-section">2. Response file and settings</a><a href="#coverage">3. ALS/BLS coverage</a><a href="#crews">4. Forced crews</a><a href="#rules">5. Supported rules</a><a href="#priorities-section">6. Priorities</a><a href="#save-section">Save</a><a href="#how-it-works">How it works</a></nav><main class="content">
 <form id="editor" hidden novalidate>
 <section id="dates" class="section" aria-labelledby="dates-heading"><div class="section-head"><div><p class="step">01 / Set the window</p><h2 id="dates-heading">Block dates</h2><p class="intro">The coverage grid below follows this date range.</p></div></div><div class="fields"><div class="field"><label for="block-start">First day</label><input id="block-start" type="date" required></div><div class="field"><label for="block-end">Last day</label><input id="block-end" type="date" required></div></div><p class="callout">Changing dates keeps entries for dates that overlap. New dates need ALS or BLS selections before saving.</p></section>
 <section id="coverage" class="section" aria-labelledby="coverage-heading"><div class="section-head"><div><p class="step">02 / Enter coverage</p><h2 id="coverage-heading">Supervisor ALS/BLS calendar</h2><p class="intro">Enter which service provides each shift, or mark it Closed when BEMS is not operating. This calendar is entered manually; it is not synced from Google.</p></div></div><div class="grid-tools"><button type="button" class="button small" id="fill-bls">Fill blank shifts with BLS</button><p id="coverage-count">Choose dates to build the grid.</p></div><div class="grid-wrap"><div class="grid-head" aria-hidden="true"><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span><span>Sun</span></div><div id="provider-grid"></div></div><p class="help">Weekdays: AM 7 am–1 pm, PM 1–7 pm, NIGHT 7 pm–7 am. Weekends: DAY 7 am–7 pm, NIGHT 7 pm–7 am. Select Closed for individual shifts or use Close day for all shifts starting on that date. Closed periods create no ambulance, Campus Response, or Wellness Wagon shifts. A night shift runs until 7 am the next day, so also close the prior night if needed. Fill blanks does not overwrite choices.</p></section>
@@ -59,7 +59,25 @@ if(path==='/form_csv'){
     }catch(error){message(error.message,'error');}
     finally{button.disabled=false;picker.value='';}
   });
-  wrap.append(picker,button);
+  const check=document.createElement('button');
+  check.type='button';check.className='button small';check.textContent='Check response file';
+  const report=document.createElement('pre');
+  report.setAttribute('role','status');report.style.whiteSpace='pre-wrap';report.style.overflowWrap='anywhere';report.hidden=true;
+  input.addEventListener('input',()=>{report.hidden=true;});
+  check.addEventListener('click',async()=>{
+    check.disabled=true;
+    report.hidden=false;
+    report.textContent='Checking response rows…';
+    try{
+      const response=await fetch('/api/check-responses',{method:'POST',headers:{'Content-Type':'application/json','X-Editor-Token':token},
+        body:JSON.stringify({form_csv:input.value,block_start:$('block-start').value,block_end:$('block-end').value})});
+      const result=await response.json();
+      if(!response.ok)throw Error(result.error);
+      report.textContent=result.members+' members loaded. Save this block and run Check inputs to validate the full configuration.';
+    }catch(error){report.textContent=error.message;}
+    finally{check.disabled=false;}
+  });
+  wrap.append(picker,button,check,report);
 }
 if(descriptor.description){const hint=document.createElement('p');hint.className='help';hint.textContent=descriptor.description;wrap.append(hint);}if(descriptor.source){const source=document.createElement('span');source.className='source';source.textContent='Source: '+descriptor.source;wrap.append(source);}input.addEventListener('input',()=>{if(optional)optionalRules[path]=readInput(input);if(path==='/form_csv')renderCrews();markDirty();});input.addEventListener('change',()=>{if(optional)optionalRules[path]=readInput(input);if(path==='/form_csv')renderCrews();markDirty();});return wrap;}
 function readInput(input){return input.type==='checkbox'?input.checked:input.type==='number'?Number(input.value):input.value;}

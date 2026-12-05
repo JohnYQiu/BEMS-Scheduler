@@ -23,7 +23,7 @@ A **priority** is a preference among valid schedules. The solver tries the top g
 ## Typical block workflow
 
 1. Extract the release ZIP, choose the block folder's final location, then run **Set Up Scheduler.command**. If macOS blocks a launcher, try opening it once and choose **Open Anyway** under **System Settings → Privacy & Security**.
-2. Open the editor and choose the downloaded Form Responses CSV or ZIP under **Policy settings**. Enter the block dates and choose ALS, BLS, or Closed for every shift using the supervisor calendar.
+2. Open the editor and choose the downloaded Form Responses CSV or ZIP under **Policy settings**. Enter the block dates and use **Check response file** to review the CSV. Then choose ALS, BLS, or Closed for every shift using the supervisor calendar.
 3. Review hour caps, service capacities, and priorities. Save your configuration and choose **Check inputs**. The check lists response problems by row before solving. Select the corrected export, save, and check again.
 4. If you need a specific crew, use **Forced crews** after saving the dates and response file. Review any forced members against the available crew list and save.
 5. Open **Run Scheduler.command** with the same configuration. Choose **2** to solve and validate without writing files, or **3** to produce a draft workbook and CSV for review.
