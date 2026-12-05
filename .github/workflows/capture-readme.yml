@@ -1,0 +1,50 @@
+name: Capture release README screenshots
+
+on:
+  push:
+    branches: [docs/v104-capture]
+    paths:
+      - .github/workflows/capture-readme.yml
+      - .github/readme-capture/**
+
+permissions:
+  contents: write
+
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Prepare the sample block
+        run: |
+          python -m pip install -r requirements.txt
+          python .github/readme-capture/create_demo.py
+          python main.py .github/readme-capture/config.json > "${RUNNER_TEMP}/scheduler-run.txt"
+          npm install --no-save playwright
+      - name: Capture the sample editor and workbook
+        run: |
+          set -eu
+          mkdir -p docs/images
+          python editor.py .github/readme-capture/config.json --port 8791 --no-browser > "${RUNNER_TEMP}/editor.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          node .github/readme-capture/capture.cjs
+      - name: Store the screenshots on the capture branch
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/images/*.png
+          git commit -m 'Capture v1.0.4 README screenshots'
+          git push origin HEAD:docs/v104-capture
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: readme-screenshots
+          path: docs/images/*.png
