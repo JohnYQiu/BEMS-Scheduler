@@ -195,7 +195,7 @@ def solve_schedule(
         tuple(int(start <= i < end) for i in range(4))
         for start in range(4) for end in range(start + 1, 5)
     ]
-    amb_hours, cr_hours = [], []
+    amb_hours, cr_hours, ambulance_targets = [], [], []
     for pi, person in enumerate(people):
         assignments = by_person[pi]
         ambulance_hours = sum(SHIFT_HOURS[k[1]] * v for k, v in assignments if (pi, k) in x)
@@ -203,6 +203,11 @@ def solve_schedule(
         model.add(ambulance_hours <= caps.ambulance)
         model.add(campus_hours <= caps.campus_for(person))
         amb_hours.append(ambulance_hours)
+        if isinstance(person, Volunteer) and caps.ambulance and not isinstance(ambulance_hours, int):
+            meets_target = model.new_bool_var(f"ambulance_target_{pi}")
+            model.add(ambulance_hours == caps.ambulance).only_enforce_if(meets_target)
+            model.add(ambulance_hours < caps.ambulance).only_enforce_if(meets_target.Not())
+            ambulance_targets.append(meets_target)
         cr_hours.append(campus_hours)
         days = defaultdict(list)
         for key, var in assignments:
@@ -296,6 +301,7 @@ def solve_schedule(
         add_weekend_objective(rank, "seats", "volunteer seats filled")
     objectives.extend([
         ("Ambulance hours within caps", sum(amb_hours)),
+        ("EMTs who meet their ambulance-hours target", sum(ambulance_targets)),
         ("Campus blocks with a responder", sum(campus_coverage)),
         ("Campus hours within caps", sum(cr_hours)),
         ("Wellness Wagon shifts filled", sum(v for entries in wellness_by_key.values() for _, v in entries)),

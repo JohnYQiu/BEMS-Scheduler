@@ -1,79 +1,56 @@
 # BEMS Scheduler
 
-Creates an ambulance and Campus Response schedule from the CSV exported from a
-Google Form's **Form Responses** sheet. A ZIP containing that CSV also works.
-The schedule includes volunteer assignments; supervisors are supplied separately.
-Wellness Wagon can be enabled as a separate, manual-entry workbook. It never changes the Master Schedule CSV or writes to Google Sheets.
+Use this on a Mac to turn BEMS availability responses into an Ambulance and Campus Response schedule. You can set up a block, check the responses, and run the scheduler without editing code.
 
-**Workflow: export responses → configure the block in the local browser editor → run → review the output.** The JSON file remains available for advanced manual editing.
-The program reads a downloaded file. It does not connect to or update Google Sheets.
+## 1. Set up the block folder
 
-The `main` branch includes the local browser configuration editor and macOS desktop installer. The editor runs on your computer and does not sync live with Google Sheets. The pre-forced-crew version remains on [`legacy-before-forces`](https://github.com/noahlangbo/BEMS-Scheduler/tree/legacy-before-forces).
+1. Download the ZIP for your version from [GitHub Releases](https://github.com/noahlangbo/BEMS-Scheduler/releases). Unzip it, rename the folder for your block, and move it where you want to keep it.
+2. In that folder, double-click **Set Up Scheduler.command**. Type `y` and press Return. Setup needs an internet connection.
+3. When setup finishes, double-click **Open BEMS Editor.command**. Leave its Terminal window open while you use the editor in your browser.
 
-## 1. Set up a folder for each block on macOS
+If macOS blocks a launcher, try opening it once, then use **System Settings → Privacy & Security → Open Anyway**. If setup says **Operation not permitted** in Downloads, move the extracted folder to a folder Terminal can read and try again.
 
-1. [Download the latest scheduler ZIP](https://github.com/noahlangbo/BEMS-Scheduler/archive/refs/heads/main.zip) and unzip it. Rename and move the extracted folder where you want to keep this block **before** setup, for example `BEMS Block 4`.
-2. Inside that folder, double-click **Set Up Scheduler.command**. It sets up this folder in place. If macOS blocks it, Control-click and choose **Open**.
-3. Double-click **Open BEMS Editor.command** in the same folder and leave its window open. Use **Run Scheduler.command** from the same folder to check or generate the schedule.
+## 2. Enter dates and load availability
 
-The folder contains the local configuration, `inputs`, `outputs`, and Python environment. If needed, a verified private Python runtime is downloaded into the folder as well. Setup requires internet and does not change system Python. Keep the folder in its chosen location after setup. For the next block, download a fresh ZIP and repeat; it will not reuse an earlier block's settings. Existing installations are not changed. Windows is not supported by this installer.
+1. Enter the first and last dates under **Block dates**. Both dates are included.
+2. Download the availability responses as a CSV from Google Sheets or as a ZIP from Google Forms.
+3. In **Response file and settings**, click **Choose response CSV or ZIP**. Choose the file and click **Check response file**.
+4. If the check lists an issue, it tells you which response row and field to fix. Choose the corrected file and check it again.
 
-## 2. Save the responses for this block
+![The editor showing the response file picker and a successful response check for six example members](docs/images/response-file.png)
 
-Export the **Form Responses** tab as a CSV. Keep the original question headers
-and response rows; no manual reformatting is needed. The parser supports the
-existing BEMS legacy, shopping-period, and Block 2 forms. A redesigned form may
-need parser changes.
+## 3. Set supervisor coverage and save
 
-Place the CSV in the `inputs` folder inside this block’s scheduler folder.
+1. In **ALS/BLS coverage**, use the supervisor schedule to choose **ALS**, **BLS**, or **Closed** for every shift. Review the hour targets and block label for this block under **Policy settings**.
+2. At the bottom, click **Save configuration**, then **Check inputs**. A successful check means the saved settings, responses, and output locations are ready for a run.
 
-Put the exported CSV inside `inputs`, rename it `form_responses.csv`, and set
-this entry in `config.json`:
+![The editor's supervisor calendar with ALS, BLS, and Closed selected for a three-day example](docs/images/supervisor-calendar.png)
 
-```json
-"form_csv": "inputs/form_responses.csv"
-```
+![The editor's save panel showing a successful Check inputs result](docs/images/check-inputs.png)
 
-**Already have a ZIP?** You can use it without extracting it. The current Block 2
-configuration points to `inputs/form_responses.csv.zip`. The ZIP must contain exactly one
-CSV. Choose either a plain CSV or a ZIP and make `form_csv` match the file you use.
-Any filename is fine; paths are relative to the folder containing `config.json`.
+## 4. Make and review the schedule
 
-Response files are private local inputs and are not included in a Git checkout.
-For new or corrected responses, download a fresh export and replace the input
-before running again. An older block's CSV has the right kind of format but the
-wrong availability dates.
+1. Double-click **Run Scheduler.command** in the same folder. Press Return to use the default config, enter `3`, then type `EXPORT` when asked.
+2. Open **outputs/schedule.xlsx**. Start with **Warnings** for open seats, missing drivers, and hour shortfalls. Use **Hour Summary** to see the shift and hour totals for each person.
+3. After reviewing, use **outputs/master_schedule.csv** to update your Master Schedule. If Wellness Wagon is enabled, its shifts are in **outputs/wellness_wagon.xlsx**. You handle the upload or publishing step.
 
-When starting a new block, use **Remove crews outside this block** in Forced crews after setting the dates. Existing crews remain visible and removable even when the response file cannot load; saving keeps a backup of the previous configuration.
+The **Solver** tab is an optional report on how the scheduler made its choices. The default order starts with getting an EMT on as many active ambulance shifts as possible and then works through weekend staffing and ALS driver priorities. It then tries to assign ambulance hours and get more EMTs to their ambulance-hours target before it tries to improve Campus Response coverage. **Optimal** means it proved the best result for that goal given the results already locked in. **Feasible** means it found a schedule that follows the rules while the best possible result is still unproven.
 
-## 3. Configure the block
+## Optional: Move someone after a run
 
-Open the browser editor from the desktop shortcut and update these settings for every new block. The editor validates the provider grid and can build supported priorities and hard requirements without JSON editing. You can still open `config.json` in a text editor for advanced changes:
+A manual move is a change you make to the draft schedule in Excel. For example, if Jamie is on Tuesday AM and Tuesday PM has an open seat, you can try moving Jamie to PM without asking the scheduler to fill the whole block again.
 
-| Setting | What to enter |
-| --- | --- |
-| `block_start`, `block_end` | First and last schedule dates, inclusive, as `YYYY-MM-DD`. |
-| `form_csv` | Path to this block's CSV or ZIP from step 2. |
-| `hours.ambulance_emt` | Ambulance hours per EMT; currently `18`. |
-| `hours.campus_emt` | Separate Campus Response hours per EMT; currently `6`. |
-| `hours.campus_bert` | Campus Response hours per campus-only ERT/BERT member; currently `9`. |
-| `shift_providers` | Every date's manually supplied ALS/BLS supervisor type, as explained below. |
-| `master_schedule_export.block` | Block label used in exported shift IDs; currently `F26B2`. |
-| `master_schedule_export.daynum_start` | First day's sequential ID number; currently `921`. See export details below. |
+1. Open **schedule.xlsx** and save a separate copy for your edits.
+2. Open the **Assignments** tab. Copy Jamie's **Member email** into the open PM seat, then clear Jamie's email from the AM seat. Keep both rows and edit only the email cells. For a swap, exchange the two emails.
+3. Open **Run Scheduler.command**, choose the same config, enter `4`, then press Return to choose the edited workbook. Type `EXPORT` when asked.
+4. The scheduler checks the edited assignments against availability, seat qualifications, hours, and rest rules. When the edits pass, it rebuilds the workbook and export files using your edits. If an edit fails, it tells you what to fix and keeps the previous exports.
 
-The hour settings are both targets and hard maximums. A person may finish below
-target and will be reported; the solver never exceeds the maximum. Ambulance
-hours must be a multiple of 6 and campus hours a multiple of 3.
+![Preview of the sample Assignments tab showing the Member email column and highlighted open seats](docs/images/assignments-preview.png)
 
-The checked-in configuration is for **September 21–October 18, 2026**, with that
-block's supplied ALS roster and BLS on all remaining shifts. For another block,
-replace the dates and provider entries rather than reusing that roster.
+<details>
+<summary>Advanced settings, scheduling rules, and troubleshooting</summary>
 
-### Enter supervisor coverage and closures
-
-In the supervisor calendar, choose **Closed** for a shift when BEMS is closed, or click **Close day** to close all shifts starting that date. Closed shifts produce no ambulance seats, overlapping Campus Response blocks, or Wellness Wagon shifts. A night shift runs from 7 p.m. to 7 a.m. the next day: close the previous night too if the closure starts before that shift ends. Reopen a shift by choosing ALS or BLS. Existing advanced `blackout_periods` continue to apply.
-
-### Manual configuration
+## Manual configuration
 
 Inside `shift_providers`, include `DAY` and `NIGHT` entries for **every date** in
 the block. For example, the entries for one date look like this:
@@ -88,7 +65,7 @@ This is an example for one date, not a complete block configuration.
 - On Monday–Friday, `DAY` applies to both AM (07:00–13:00) and PM (13:00–19:00).
 - On Saturday–Sunday, `DAY` is the full 07:00–19:00 ambulance shift.
 - `NIGHT` starts at 19:00 on the named date and ends at 07:00 the next morning.
-- Use only `"ALS"` or `"BLS"`. Missing entries stop the run; BLS is not assumed.
+- Use `"ALS"`, `"BLS"`, or `"CLOSED"`. Enter a value for every active shift.
 
 If weekday AM and PM have different providers, replace that date's `DAY` entry
 with separate `AM` and `PM` entries:
@@ -106,36 +83,6 @@ after the final entry and no comments.
 Leave the other settings at their existing values unless you need an optional
 correction, blackout, different output location, or longer solve time.
 
-## 4. Generate and review the schedule
-
-Double-click **Run Scheduler.command** inside this block’s scheduler folder. Choose the configuration (press Return for the default), then choose **1** to check without exporting or **2** to generate the files. For a full run, type `EXPORT` when prompted.
-
-The program reads responses, solves ambulance and campus assignments together,
-and independently checks the resulting assignments before exporting. A successful
-run prints `All hard scheduling rules verified against the resulting assignments.`
-and the paths to the output files.
-
-| Output | What to review |
-| --- | --- |
-| `outputs/schedule.xlsx` | Open in Excel or import into Google Sheets. **Schedule** shows ambulance assignments; **Campus Response** shows campus assignments; **Hour Summary** lists each person's hours and shortfalls; **Warnings** lists staffing/driver/hour issues; **Solver** records how thoroughly each objective was solved. |
-| `outputs/master_schedule.csv` | Volunteer seat rows for the Master Schedule. Review before importing into another system. |
-| `outputs/wellness_wagon.xlsx` | Separate weekday AM/PM Wellness Wagon grid for manual entry into the V3 monthly view. It is not part of the Master Schedule CSV. |
-
-The `outputs` folder is created automatically. Rerunning overwrites files at the
-configured output paths, so save a copy first if you want to keep an earlier run.
-Nothing is uploaded or published automatically.
-
-**Passing validation does not mean every staffing target was met.** Review
-Warnings and Hour Summary before using the schedule:
-
-- `NO AMBULANCE EMT`: no volunteer EMT was assigned alongside the supervisor.
-- `ALS — NO EVDT`: no assigned EVDT to drive while the ALS provider treats during transport.
-- `NO UTILITY DRIVER`: a BLS weekend shift lacks a qualified volunteer for split crew; the supervisor can still drive the ambulance.
-- `AMBULANCE UNDER HOURS` / `CAMPUS UNDER HOURS`: a person is below that service's target.
-- `SOLVER LIMIT`: the solver returned a valid schedule but did not prove all priority stages optimal. Try increasing `solver_time_limit_s` from `30` to `60`.
-
-Choose **1** in the launcher to solve and validate without writing output files.
-
 ## If something goes wrong
 
 | Message or problem | What to do |
@@ -144,8 +91,9 @@ Choose **1** in the launcher to solve and validate without writing output files.
 | No scheduling columns match the configured block dates | Check that the input is this block's response export and that the configured dates match it. |
 | Choose ALS or BLS / invalid or outside the block / duplicate provider setting | Complete the provider list, remove old dates, and use either `DAY` or `AM` + `PM` for each weekday. |
 | JSON error | Check quotes and commas in `config.json` and any optional local JSON files. |
-| Missing Python module | Run the downloaded installer again to repair the local environment. |
-| Unknown member role / response timestamp cannot be parsed | Check the original response export. Changed form wording or timestamp formats may require a parser update. |
+| Operation not permitted during setup | Move the extracted folder out of Downloads, or allow Terminal access under Privacy & Security → Files and Folders, then retry. |
+| Incomplete Python environment | Rename the block folder’s `.venv` as instructed by setup, then re-run setup. Keep the block files and inputs in place. |
+| Role or timestamp error | Check the original response export. Changed form wording or timestamp formats may require a parser update. |
 | Solver fails with `INFEASIBLE` | Check optional locked assignments for conflicts with availability, hour caps, or work/rest rules. |
 | Solver fails with `UNKNOWN` | Increase `solver_time_limit_s` and retry. |
 | Cannot write the workbook | Close it in Excel, check the output folder is writable, and rerun. |
@@ -176,62 +124,17 @@ EVDT lets the ALS provider treat in the back during transport; one volunteer
 seat is reserved for an EVDT and stays open if none is assigned. An Auth cannot
 fill that ALS driving role.
 
-On Friday/Saturday nights and Saturday/Sunday days with a BLS supervisor, an
-Auth or EVDT can drive Utility for split crew while the supervisor drives the
-ambulance. They are equally eligible for Utility. Weekday BLS shifts have no
-driver preference. EVDTs remain eligible for campus work under the usual rules.
+Weekend staffing covers Friday and Saturday nights, followed by Saturday and
+Sunday days. Sunday night and Friday daytime follow the ordinary shift rules.
+Each weekend category has goals for its ALS driver coverage, crew seats toward
+three volunteers, or extra volunteers up to capacity. The full order is listed
+under [Built-in priorities](#built-in-priorities). These goals count ambulance
+volunteers. Plan any Utility assignments separately.
 
-Weekend staffing uses exactly these four shift categories:
-
-| Priority | Staffing tier | Shift |
-| --- | --- | --- |
-| 1 | Nights | Friday NIGHT |
-| 2 | Nights | Saturday NIGHT |
-| 3 | Days | Saturday DAY |
-| 4 | Days | Sunday DAY |
-
-Friday daytime and Sunday night are ordinary shifts for staffing purposes.
-A NIGHT shift belongs to the date when it starts at 19:00, even though it ends
-at 07:00 the next morning.
-
-A BLS shift is ready for split crew with **three volunteers, including at least
-one Auth or EVDT**: supervisor + EMT on the ambulance, driver + EMT on Utility.
-An ALS split crew needs three volunteers including an EVDT for the ambulance
-and a **second, distinct Auth or EVDT** for Utility.
-
-**Nights are a higher staffing tier than days.** The solver builds Friday-night
-split crews first, then Saturday-night split crews. A fourth Friday volunteer
-cannot take priority over the third person needed for Saturday-night split crew.
-Within each night category, completing a three-person split crew takes priority
-over adding fourth volunteers to other shifts in that category.
-
-Once night split crews are protected, ALS driving takes priority over fourth
-night volunteers. This preserves the rule that an EVDT can cover weekday ALS
-once a BLS night already has three people and a qualified driver. The solver
-then builds Saturday/Sunday crews toward three volunteers before adding fourth
-Friday/Saturday-night volunteers. Day crews cannot displace a higher-priority
-night split crew, but an extra night seat cannot take precedence over baseline
-day coverage.
-
-The solver applies these priorities in order, preserving each earlier attained
-result while choosing later assignments:
-
-1. Ambulance shifts with at least one EMT alongside the supervisor.
-2. Friday nights: ALS EVDT coverage, qualified split crews, staffing toward three volunteers, and BLS Utility driving.
-3. Saturday nights: the same goals, after Friday-night results are protected.
-4. Remaining ALS driving: Saturday days, Sunday days, then other ALS shifts.
-5. Weekend day split crews and staffing toward three: Saturday days, then Sunday days. Drivers must qualify for each vehicle.
-6. Extra night volunteers up to the four-person capacity: Friday nights, then Saturday nights.
-7. Extra day volunteers up to capacity: Saturday days, then Sunday days.
-8. Ambulance hours within individual caps.
-9. Campus blocks with at least one responder, then campus hours within individual caps.
-
-These are separate optimization stages, not small score bonuses: extra day
-staffing cannot compensate for a worse attained night result. The Solver sheet
-reports each category separately. Weekday shifts receive basic coverage, but
-filling all weekday seats is not an objective. A person may stay below their
-hour target when higher priorities require it; all hour, availability, overlap,
-and rest limits remain hard constraints.
+The scheduler keeps the result it reached for each priority while working on
+the next one. Ambulance hours and the number of EMTs reaching the ambulance
+target come before Campus Response coverage by default. All availability,
+qualification, hour-cap, overlap, and rest rules still apply.
 
 ### Wellness Wagon
 
@@ -292,7 +195,7 @@ Every active ambulance shift includes all volunteer seats, including unassigned
 seats. Weekday AM/PM shifts have two seats, ordinary nights have three, and
 Friday/Saturday nights and Saturday/Sunday days have four. The supervisor is
 additional. ALS C1 requires an EVDT; BLS C1 can be filled by a crew member.
-Campus Response seats use `CR`. Closed shifts do not produce rows.
+Campus Response seats use `CR` and the seat labels `D1`, `D2`, and higher labels when configured. Closed shifts do not produce rows.
 
 Shift IDs use the calendar date (MMDD) and a stable seat suffix: C1 through C4
 for ambulance seats, including the Driver row shown as C1 in the sheet. Review
@@ -363,8 +266,7 @@ priorities. Export the `Roster` tab as a CSV, save it locally (for example,
 The CSV must include `BrownEmail` and may include `ClassYear`, `PrimaryStatus`,
 `RoleStatus`, `DriverRank`, `AccessStatus`, `DriverStatus`, `Role`, or
 `SchedulerAdmin`. Matching uses email, so names do not need to match exactly.
-These fields are loaded from the saved CSV; there is no live Google Sheets
-connection. Export a fresh roster CSV after changing roster values.
+Include `Full Name` to use the roster display name in exported schedules. Export a fresh roster CSV after changing roster values.
 
 When a roster CSV is configured, choose **Roster attribute** as the member filter
 and select a field and value. The same selector is available for soft priorities
@@ -382,7 +284,7 @@ rule.
 
 ### Built-in priorities
 
-The editor starts with 18 built-in priorities. You can reorder them; a higher
+The editor starts with 19 built-in priorities. You can reorder them; a higher
 item is optimized before a lower one. They are ordered by default as:
 
 1. Ambulance shifts with an EMT
@@ -400,9 +302,10 @@ item is optimized before a lower one. They are ordered by default as:
 13. Saturday day volunteer seats filled
 14. Sunday day volunteer seats filled
 15. Ambulance hours within caps
-16. Campus blocks with a responder
-17. Campus hours within caps
-18. Wellness Wagon shifts filled
+16. EMTs who meet their ambulance-hours target
+17. Campus blocks with a responder
+18. Campus hours within caps
+19. Wellness Wagon shifts filled
 
 ### Custom priorities (soft preferences)
 
@@ -431,3 +334,5 @@ These are separate, preimplemented hard limits that can be added independently:
 | --- | --- | --- |
 | Wellness shifts per person per week | 1–5 | Maximum of 1, Monday–Friday |
 | Maximum ALS shifts per EVDT per week | 1–7 | Not enabled unless added; editor starts it at 2 |
+
+</details>

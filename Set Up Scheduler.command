@@ -16,8 +16,23 @@ finish() {
 trap finish EXIT
 
 source_dir=$(cd -- "$(dirname -- "$0")" && pwd -P) || fail 'Cannot locate the extracted project folder.'
-[[ -f "$source_dir/main.py" && -f "$source_dir/editor.py" && -f "$source_dir/editor.html" && -f "$source_dir/requirements.txt" && -f "$source_dir/config.json" ]] || fail 'Required project files are missing. Extract the complete repository first.'
-[[ ! -e "$source_dir/.venv" && ! -L "$source_dir/.venv" ]] || fail "This folder is already set up. For a new block, download and extract a fresh copy. Existing data was not changed."
+if [[ ! -r "$source_dir/setup_checks.sh" ]]; then
+  fail 'Cannot read setup_checks.sh. Open the complete extracted scheduler folder and check Terminal’s access to Downloads in Privacy & Security.'
+fi
+source "$source_dir/setup_checks.sh"
+check_setup_source "$source_dir" main.py editor.py editor.html requirements.txt config.json \
+  models.py configuration.py parse_form.py solver.py validation.py output.py review.py policy.py \
+  forces.py member_attributes.py rule_catalog.py \
+  'Set Up Scheduler.command' 'Open BEMS Editor.command' 'Run Scheduler.command' || exit 1
+
+if [[ -e "$source_dir/.venv" || -L "$source_dir/.venv" ]]; then
+  if "$source_dir/.venv/bin/python" -c 'import openpyxl; from ortools.sat.python import cp_model' >/dev/null 2>&1; then
+    printf 'Setup is already complete in %s. Open the editor in this folder.\n' "$source_dir"
+    exit 0
+  fi
+  fail "An incomplete environment already exists at $source_dir/.venv. Rename only that folder and run setup again. Your block inputs and outputs can stay where they are."
+fi
+printf 'If macOS blocks another launcher, open it once, then choose Open Anyway in System Settings > Privacy & Security.\n' 
 printf 'Setting up this block folder:\n  %s\n\n' "$source_dir"
 printf 'The editor, configuration, inputs and outputs stay in this folder.\n'
 printf 'Internet access is needed for Python dependencies and, if needed, a private Python runtime.\n\n'
@@ -25,7 +40,7 @@ printf 'Continue? [y/N] '
 read -r answer || fail 'No answer received.'
 [[ "$answer" == [yY] || "$answer" == [yY][eE][sS] ]] || { printf 'Canceled.\n'; exit 0; }
 stage=$(mktemp -d "$source_dir/.bems-setup.XXXXXXXX") || fail 'Could not create a temporary setup folder.'
-chmod +x "$source_dir"/*.command || fail 'Could not set launcher permissions.'
+prepare_launchers "$source_dir" 'Set Up Scheduler.command' 'Open BEMS Editor.command' 'Run Scheduler.command' || exit 1
 printf '\nChecking for Python 3.11, 3.12, or 3.13...\n'
 
 setup_environment() {
@@ -135,13 +150,14 @@ if (( installed == 0 )); then
   setup_environment "$PRIVATE_PYTHON" || fail 'Python is ready, but the pinned binary dependencies could not be installed. Check the pip messages above and retry when the package index is reachable.'
 fi
 
+# Create required folders before committing the completed environment.
+mkdir -p -- "$source_dir/inputs" "$source_dir/outputs" || fail 'Could not create input and output folders.'
 # Keep the environment and every block-specific artifact inside this folder.
 [[ ! -e "$source_dir/.venv" && ! -L "$source_dir/.venv" ]] || fail 'An environment appeared during setup; nothing was replaced.'
 mv -n -- "$stage/.venv" "$source_dir/.venv" || fail 'Could not place the environment in the block folder.'
 [[ ! -e "$stage/.venv" ]] || fail 'An environment appeared during setup; nothing was replaced.'
 rm -rf -- "$stage"
 stage=''
-mkdir -p -- "$source_dir/inputs" "$source_dir/outputs" || fail 'Could not create input and output folders.'
 printf '\nReady: %s\n' "$source_dir"
 printf 'Use Open BEMS Editor.command and Run Scheduler.command in this folder.\n'
-printf 'Put this block’s CSV in inputs, and find generated files in outputs.\n'
+printf 'Choose this block’s CSV or ZIP in the editor. Generated files appear in outputs.\n'

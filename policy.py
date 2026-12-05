@@ -48,6 +48,7 @@ OBJECTIVE_STAGES = (
     ("saturday_day_seats", "Saturday days: volunteer seats filled"),
     ("sunday_day_seats", "Sunday days: volunteer seats filled"),
     ("ambulance_hours", "Ambulance hours within caps"),
+    ("ambulance_targets", "EMTs who meet their ambulance-hours target"),
     ("campus_coverage", "Campus blocks with a responder"),
     ("campus_hours", "Campus hours within caps"),
     ("wellness_coverage", "Wellness Wagon shifts filled"),
@@ -198,6 +199,9 @@ def validate_objective_order(value, custom_priorities=()):
     if not isinstance(value, (list, tuple)) or any(type(item) is not str for item in value):
         raise ValueError("objective_order must be a list of priority identifiers")
     expected = set(DEFAULT_OBJECTIVE_ORDER) | {item["id"] for item in custom_priorities}
+    if set(value) == expected - {"ambulance_targets"} and len(value) == len(expected) - 1:
+        position = value.index("ambulance_hours") + 1
+        value = (*value[:position], "ambulance_targets", *value[position:])
     if len(value) != len(expected) or set(value) != expected:
         raise ValueError("objective_order must include each built-in and custom priority exactly once; unknown, missing, or duplicate identifier")
     return tuple(value)
