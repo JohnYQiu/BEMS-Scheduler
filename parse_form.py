@@ -45,6 +45,9 @@ COL_DRIVER = "Driver Status"
 COL_DIFFICULTIES = "Do you foresee"   # freeform blackout question (appears once per section)
 COL_CLASS_CONFLICTS = "Class/lab/conference conflicts"
 COL_WELLNESS_WORKING = "Are you working for the Wellness Wagon?"
+EMPTY_RESPONSES = {"", "none", "na", "n/a", "not applicable"}
+RESPONSE_EXTENSIONS = {".csv", ".zip"}
+CLASS_FORMATS = "Use WEEKLY TUE 10:30-11:50 or YYYY-MM-DD 13:00-14:30. Both times may include AM/PM."
 
 ROLE_EMT_MARKERS = ("ambulance emt", "emt only", "dual-role")
 ROLE_BERT_MARKERS = ("bert member", "bert only")
@@ -89,7 +92,7 @@ def _header_date(month: int, day: int, block_start: date, block_end: date) -> Op
 
 
 def _tokens(cell: str, pattern: str) -> list[str]:
-    if not cell or cell.strip().lower() in ("not available", "n/a", "na", "no"):
+    if cell.strip(" .").casefold() in EMPTY_RESPONSES | {"not available", "no"}:
         return []
     seen: list[str] = []
     for token in re.findall(pattern, cell, re.IGNORECASE):
@@ -112,7 +115,7 @@ def normalise_driver(raw: str, *, strict: bool = False) -> str:
     if strict:
         # Driver-dependent policies must not infer credentials from fragments
         # such as "not authorized" or from an absent form answer.
-        if r in ("EVDT", "EVDT DRIVER"):
+        if r in ("EVDT", "EVDT DRIVER", "EVDT - RESCUE 1/UTILITY 1"):
             return "EVDT"
         if r in ("AUTH", "AUTHORIZED", "AUTHORIZED DRIVER", "AUTHORIZED - UTILITY 1"):
             return "Auth"
@@ -233,7 +236,7 @@ def parse_blackouts(raw: str, year: int) -> tuple[set, set]:
     """
     slots: set = set()
     days: set = set()
-    if not raw or raw.strip().upper() in ("N/A", "NA", ""):
+    if not raw or raw.strip(" .\t\r\n").casefold() in EMPTY_RESPONSES:
         return slots, days
 
     for entry in re.split(r"[;\n]+", raw):
@@ -304,13 +307,13 @@ def parse_class_conflict_blocks(raw: str, block_start: date, block_end: date) ->
     """
     hard_conflicts: set = set()
     soft_conflicts: set = set()
-    if not raw or raw.strip().upper() in ("N/A", "NA"):
+    if not raw or raw.strip(" .\t\r\n").casefold() in EMPTY_RESPONSES:
         return hard_conflicts, soft_conflicts
 
     sessions = []
     for entry in re.split(r"[;\n]+", raw):
         line = entry.strip()
-        if not line:
+        if line.strip(" .").casefold() in EMPTY_RESPONSES:
             continue
         weekly = _CLASS_WEEKLY.fullmatch(line)
         dated = _CLASS_DATED.fullmatch(line)
@@ -330,7 +333,10 @@ def parse_class_conflict_blocks(raw: str, block_start: date, block_end: date) ->
             except ValueError as exc:
                 raise ValueError(f"Invalid class-conflict date {date_s!r}") from exc
             if not block_start <= session_date <= block_end:
-                raise ValueError(f"Class-conflict date {date_s!r} is outside the configured block")
+                raise ValueError(
+                    f"Date {date_s} is outside the saved block ({block_start} through {block_end}). "
+                    "Correct or remove the date, or update the block dates if they are wrong."
+                )
             dates = [session_date]
         else:
             raise ValueError(
@@ -427,110 +433,154 @@ def _wellness_availability(row: list[str], maps: dict) -> set:
 
 # ── Entry point ──────────────────────────────────────────────────────────────
 
+def read_response_rows(path, *, data=None) -> list[list[str]]:
+    """Read the CSV inside a Forms export from disk or from the local editor."""
+    path = Path(path)
+    if path.suffix.lower() not in RESPONSE_EXTENSIONS:
+        raise ValueError(f"{path.name} is not a CSV or ZIP. Download the form responses as CSV.")
+    try:
+        source = path.read_bytes() if data is None else data
+        if path.suffix.lower() == ".zip":
+            with zipfile.ZipFile(io.BytesIO(source)) as archive:
+                files = [entry for entry in archive.infolist() if not entry.is_dir()
+                         and not entry.filename.startswith("__MACOSX/")
+                         and entry.filename.lower().endswith(".csv")]
+                if len(files) != 1:
+                    raise ValueError("Response ZIP must contain exactly one CSV. Select the Google Forms response download.")
+                if files[0].file_size > 25_000_000:
+                    raise ValueError("The CSV inside this ZIP exceeds 25 MB. Select the individual form export.")
+                source = archive.read(files[0])
+        elif source.startswith(b"PK\x03\x04"):
+            raise ValueError(f"{path.name} contains a ZIP archive. Select the original .zip or extract its CSV.")
+        if b"\x00" in source:
+            raise ValueError(f"{path.name} is not a text CSV. Download the form responses as CSV.")
+        rows = list(csv.reader(io.StringIO(source.decode("utf-8-sig"), newline=""), strict=True))
+    except FileNotFoundError as exc:
+        raise ValueError(f"Response file not found: {path}. Select the actual downloaded .csv or .zip in the editor.") from exc
+    except PermissionError as exc:
+        raise ValueError(f"Cannot read {path}: {exc.strerror}. Use a folder Terminal can access or allow Downloads access in macOS Privacy & Security.") from exc
+    except (UnicodeError, csv.Error, zipfile.BadZipFile) as exc:
+        raise ValueError(f"Cannot read {path.name} as a Google Forms CSV or ZIP: {exc}. Download the responses again.") from exc
+    if not rows or not any(rows[0]):
+        raise ValueError(f"{path.name} is empty. Download the completed form responses.")
+    return rows
+
+
 def load_all_responses(
     csv_path: str,
     block_start: date,
     block_end: date,
     driver_status_overrides: Optional[dict[str, str]] = None,
     require_driver_status: bool = False,
+    *,
+    active_ambulance_dates: set[date] | None = None,
 ) -> tuple[list[Volunteer], list[BertMember]]:
-    path = Path(csv_path)
-    if path.suffix.lower() == ".zip":
-        with zipfile.ZipFile(path) as archive:
-            files = [n for n in archive.namelist() if n.lower().endswith(".csv") and not n.startswith("__MACOSX/")]
-            if len(files) != 1:
-                raise ValueError("Response ZIP must contain exactly one CSV")
-            source = archive.read(files[0]).decode("utf-8-sig")
-        rows = list(csv.reader(io.StringIO(source)))
-    else:
-        with path.open(newline="", encoding="utf-8-sig") as f:
-            rows = list(csv.reader(f))
-    if not rows:
-        raise ValueError("CSV file is empty.")
-
-    headers, data_rows = rows[0], rows[1:]
+    headers, *data_rows = read_response_rows(csv_path)
     maps = _build_column_maps(headers, block_start, block_end)
-    year = block_start.year
-    if maps["idx_email"] < 0 or maps["idx_role"] < 0:
-        raise ValueError("Response CSV must contain an email and role column")
+    setup_errors = []
+    if maps["idx_email"] < 0 or maps["idx_role"] < 0 or COL_TIMESTAMP not in {h.strip() for h in headers}:
+        setup_errors.append("Expected Google Forms response columns: Timestamp, Email Address (or Username), and the ambulance EMT/BERT role question.")
     if require_driver_status and maps["idx_driver"] < 0:
-        raise ValueError("Driver-dependent policy requires a Driver Status column in the response CSV")
+        setup_errors.append("Driver-dependent policy requires a Driver Status column in the response CSV.")
     if not any(maps[k] for k in ("emt_day", "emt_night", "emt_weekend", "emt_week", "bert")):
-        raise ValueError("No scheduling columns match the configured block dates")
-
-    # Latest complete submission per person, including changes of role.
-    latest = {}
-    for row in data_rows:
-        email = _safe(row, maps["idx_email"]).lower()
-        if not email:
-            continue
-        ts = _parse_timestamp(_safe(row, maps["idx_ts"]))
-        if ts == datetime.min:
-            raise ValueError("Response timestamp cannot be parsed; latest submission is ambiguous")
-        if email not in latest or ts >= latest[email][0]:
-            latest[email] = (ts, row)
-    latest_emt: dict[str, tuple[datetime, list[str]]] = {}
-    latest_bert: dict[str, tuple[datetime, list[str]]] = {}
-    for email, (ts, row) in latest.items():
-        role = _safe(row, maps["idx_role"])
-        bucket = latest_bert if _is_bert_role(role) else latest_emt if _is_emt_role(role) else None
-        if bucket is None:
-            raise ValueError(f"Unknown member role: {role!r}")
-        bucket[email] = (ts, row)
-
-    driver_status_overrides = {
-        email.strip().lower(): {"EVDT": "EVDT", "AUTH": "Auth", "EMT": "EMT"}.get(str(status).upper())
+        setup_errors.append(f"No scheduling columns match the saved block ({block_start} through {block_end}). "
+                            "Check the dates and select the response export for this block.")
+    ambulance_dates = {d for field in ("emt_day", "emt_night", "emt_weekend", "emt_week") for d in maps[field].values()}
+    missing_dates = sorted((active_ambulance_dates or set()) - ambulance_dates)
+    if missing_dates:
+        setup_errors.append(f"The response export has no ambulance columns for {', '.join(map(str, missing_dates))}. "
+                            "Check the dates and the form download.")
+    if setup_errors:
+        raise ValueError(f"{Path(csv_path).name}: " + "\n".join(setup_errors))
+    overrides = {
+        email.strip().casefold(): {"EVDT": "EVDT", "AUTH": "Auth", "EMT": "EMT"}.get(str(status).upper())
         for email, status in (driver_status_overrides or {}).items()
     }
-    if any(status is None for status in driver_status_overrides.values()):
+    if any(status is None for status in overrides.values()):
         raise ValueError("Driver overrides must be EVDT, Auth or EMT")
-    volunteers: list[Volunteer] = []
-    for email, (_, row) in latest_emt.items():
-        blackout_slots, blackout_dates = parse_blackouts(_safe(row, maps["idx_emt_diff"]), year)
+
+    errors = []
+    latest = {}
+    for number, row in enumerate(data_rows, 2):
+        if not any(cell.strip() for cell in row):
+            continue
+        email = _safe(row, maps["idx_email"]).casefold()
+        name = " ".join(filter(None, (
+            _safe(row, maps["idx_emt_first"]) or _safe(row, maps["idx_bert_first"]),
+            _safe(row, maps["idx_emt_last"]) or _safe(row, maps["idx_bert_last"]),
+        )))
+        label = f"Response row {number} ({name or email or 'unknown member'})"
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+", email):
+            errors.append(f"{label} | Email Address = {email!r}. Enter the member's complete email address.")
+        ts_raw = _safe(row, maps["idx_ts"])
+        ts = _parse_timestamp(ts_raw)
+        if ts == datetime.min:
+            errors.append(f"{label} | Timestamp = {ts_raw!r}. Use the original form timestamp, such as 12/5/2026 14:30:00.")
+        if email not in latest or ts >= latest[email][0]:
+            latest[email or number] = (ts, row, label)
+
+    volunteers, bert_members = [], []
+    for email, (_, row, label) in latest.items():
+        role = _safe(row, maps["idx_role"])
+        bert = _is_bert_role(role)
+        if not bert and not _is_emt_role(role):
+            errors.append(f"{label} | Role = {role!r}. Select Ambulance EMT or BERT member as shown on the form.")
+        availability_groups = ("bert",) if bert else ("emt_day", "emt_night", "emt_weekend", "emt_week")
+        for group in (*availability_groups, "wellness"):
+            for index, day in maps[group].items():
+                value = _safe(row, index)
+                if value.strip(" .").casefold() in EMPTY_RESPONSES | {"not available", "no"}:
+                    continue
+                options = {
+                    "bert": CAMPUS_BLOCKS, "wellness": ("AM", "PM"), "emt_day": ("AM", "PM"),
+                    "emt_night": ("NIGHT",), "emt_weekend": ("DAY",), "emt_week": shift_types_for(day),
+                }[group]
+                selected = _block_tokens(value) if group == "bert" else _shift_tokens(value)
+                if not selected or set(selected) - set(options):
+                    errors.append(f"{label} | {headers[index]} = {value!r}. Use {', '.join(options)} or leave it blank.")
+        prefix = "bert" if bert else "emt"
+        first, last = (_safe(row, maps[f"idx_{prefix}_{part}"]) for part in ("first", "last"))
+        for field, value in (("First Name", first), ("Last Name", last)):
+            if not value:
+                errors.append(f"{label} | {field} = {value!r}. Enter the name in the member's role section.")
+        blackout_slots, blackout_dates = parse_blackouts(_safe(row, maps[f"idx_{prefix}_diff"]), block_start.year)
+        wellness = _wellness_availability(row, maps)
+        if bert:
+            campus = {(d, b) for idx, d in maps["bert"].items() for b in _block_tokens(_safe(row, idx))}
+            campus = {key for key in campus - blackout_slots if key[0] not in blackout_dates}
+            bert_members.append(BertMember(first, last, str(email), campus_available=campus,
+                                           wellness_available=wellness, blackout_slots=blackout_slots,
+                                           blackout_dates=blackout_dates))
+            continue
+
+        certification = overrides.get(email)
+        if certification is None:
+            driver_value = _safe(row, maps["idx_driver"])
+            try:
+                certification = normalise_driver(driver_value, strict=require_driver_status)
+            except ValueError as exc:
+                errors.append(f"{label} | Driver Status = {driver_value!r}. {exc}")
+                certification = "EMT"
         available = _expand_emt_row(row, maps)
         _apply_blackouts(available, blackout_slots, blackout_dates, block_start, block_end)
-        v = Volunteer(
-            first_name=_safe(row, maps["idx_emt_first"]),
-            last_name=_safe(row, maps["idx_emt_last"]),
-            email=email,
-            certification=(driver_status_overrides[email] if email in driver_status_overrides else
-                           normalise_driver(_safe(row, maps["idx_driver"]), strict=require_driver_status)),
-            available=available,
-            blackout_slots=blackout_slots,
-            blackout_dates=blackout_dates,
-        )
-        v.campus_available = infer_campus_availability(v)
-        hard_conflicts, soft_conflicts = parse_class_conflict_blocks(
-            _safe(row, maps["idx_class_conflicts"]), block_start, block_end
-        )
-        v.campus_available.difference_update(hard_conflicts)
-        v.campus_soft_conflicts = soft_conflicts
-        v.wellness_available = _wellness_availability(row, maps)
-        volunteers.append(v)
+        person = Volunteer(first, last, str(email), certification, available=available,
+                           blackout_slots=blackout_slots, blackout_dates=blackout_dates,
+                           wellness_available=wellness)
+        person.campus_available = infer_campus_availability(person)
+        for entry in re.split(r"[;\n]+", _safe(row, maps["idx_class_conflicts"])):
+            try:
+                hard, soft = parse_class_conflict_blocks(entry, block_start, block_end)
+            except ValueError as exc:
+                reason = str(exc).split("; use WEEKLY", 1)[0].rstrip(".")
+                errors.append(f"{label} | Class/lab/conference conflicts = {entry.strip()!r}. {reason}. {CLASS_FORMATS}")
+                continue
+            person.campus_available.difference_update(hard)
+            person.campus_soft_conflicts.update(soft)
+        person.campus_soft_conflicts.intersection_update(person.campus_available)
+        volunteers.append(person)
 
-    bert_members: list[BertMember] = []
-    for email, (_, row) in latest_bert.items():
-        blackout_slots, blackout_dates = parse_blackouts(_safe(row, maps["idx_bert_diff"]), year)
-        campus_available = set()
-        for idx, d in maps["bert"].items():
-            campus_available.update((d, b) for b in _block_tokens(_safe(row, idx)))
-        for bd in blackout_dates:
-            for b in CAMPUS_BLOCKS:
-                campus_available.discard((bd, b))
-        for (d, tok) in blackout_slots:
-            if tok in CAMPUS_BLOCKS:
-                campus_available.discard((d, tok))
-        bert_member = BertMember(
-            first_name=_safe(row, maps["idx_bert_first"]),
-            last_name=_safe(row, maps["idx_bert_last"]),
-            email=email,
-            campus_available=campus_available,
-            blackout_slots=blackout_slots,
-            blackout_dates=blackout_dates,
-        )
-        bert_member.wellness_available = _wellness_availability(row, maps)
-        bert_members.append(bert_member)
-
-    print(f"  Loaded {len(volunteers)} Ambulance EMT volunteers from form.")
-    print(f"  Loaded {len(bert_members)} BERT members from form.")
+    if errors:
+        raise ValueError(f"{len(errors)} issues in {Path(csv_path).name}:\n" + "\n".join(errors))
+    if not volunteers and not bert_members:
+        raise ValueError(f"{Path(csv_path).name} has no form responses. Download the completed form responses.")
     return volunteers, bert_members

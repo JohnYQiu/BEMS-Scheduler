@@ -161,7 +161,7 @@ class OutputTests(unittest.TestCase):
             path = export_schedule_xlsx(Schedule({(D, 'AM'): [p]}, {(D, 'C'): []}),
                                         [p], {(D, 'AM'): 'BLS'}, HourCaps(), Path(tmp) / 'schedule.xlsx')
             wb = load_workbook(path)
-            self.assertEqual(wb.sheetnames, ['Schedule', 'Campus Response', 'Hour Summary', 'Warnings', 'Solver'])
+            self.assertEqual(wb.sheetnames, ['Schedule', 'Campus Response', 'Hour Summary', 'Warnings', 'Solver', 'Assignments'])
             self.assertEqual(wb['Hour Summary']['I2'].value, 18)
             self.assertEqual(wb['Hour Summary']['J2'].value, 6)
             wb.close()

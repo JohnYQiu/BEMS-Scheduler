@@ -15,6 +15,8 @@ Sheets:
 from __future__ import annotations
 
 import csv
+from collections import defaultdict
+from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -24,7 +26,9 @@ from openpyxl.utils import get_column_letter
 
 from models import (
     CAMPUS_BLOCK_TIMES,
+    BertMember,
     HourCaps,
+    ShiftKey,
     Schedule,
     SHIFT_TIMES,
     WELLNESS_SHIFT_TIMES,
@@ -152,61 +156,37 @@ def _weekly_grid(ws, keys_to_people, sections, slot_rows, cell_for):
 def _build_schedule_sheet(ws, assignments):
     ws.title = "Schedule"
     ws.freeze_panes = "C3"
-
     sections = [(s, f"{SHIFT_TIMES[s][0]}-{SHIFT_TIMES[s][1]}") for s in ("DAY", "AM", "PM", "NIGHT")]
-
-    def cell_for(people, slot_idx):
-        # Rows: EVDTs, Auths, then EMT-only in order.
-        evdts = [v for v in people if v.is_evdt]
-        auths = [v for v in people if v.certification == "Auth"]
-        emts = [v for v in people if not v.is_driver]
-        if slot_idx == 0:
-            return ("\n".join(v.full_name for v in evdts), C_EVDT_BG if evdts else C_EMT_BG)
-        if slot_idx == 1:
-            return ("\n".join(v.full_name for v in auths), C_AUTH_BG if auths else C_EMT_BG)
-        if slot_idx == 2:
-            return (emts[0].full_name if emts else "", C_EMT_BG)
-        # Last row stacks any remaining EMTs so no one falls off the grid.
-        return ("\n".join(v.full_name for v in emts[1:]), C_EMT_BG)
-
-    _weekly_grid(ws, assignments, sections, ["EVDT", "Auth", "EMT1", "EMT2"], cell_for)
+    _weekly_grid(ws, assignments, sections, ["C1 (Driver)", "C2", "C3", "C4"], _seat_grid_cell)
 
 
-# ── Sheet 2: Campus response ─────────────────────────────────────────────────
-
-def _build_campus_sheet(ws, campus_assignments, responders_per_block: int):
+def _build_campus_sheet(ws, assignments, responders_per_block: int):
     ws.title = "Campus Response"
     ws.freeze_panes = "C3"
-
     sections = [(b, CAMPUS_BLOCK_TIMES[b]) for b in ("A", "B", "C", "D")]
-    slot_rows = [f"Responder{i + 1}" for i in range(responders_per_block)]
+    _weekly_grid(ws, assignments, sections, [f"D{i + 1}" for i in range(responders_per_block)], _seat_grid_cell)
 
-    def cell_for(people, slot_idx):
-        if slot_idx < len(people):
-            p = people[slot_idx]
-            return (p.full_name, CERT_BG.get(p.certification, C_BERT_BG))
-        return ("", C_EMT_BG)
 
-    _weekly_grid(ws, campus_assignments, sections, slot_rows, cell_for)
-
+def _seat_grid_cell(seats, index):
+    if index >= len(seats):
+        return "", C_ALT_ROW
+    seat = seats[index]
+    if seat.person is None:
+        return ("OPEN (EVDT)" if seat.requires == "EVDT" else "OPEN"), C_WARN_BG
+    return seat.person.full_name, CERT_BG.get(seat.person.certification, C_EMT_BG)
 
 
 def _fmt_keys(keys):
     return "; ".join(f"{d.month}/{d.day} {s}" for d, s in sorted(keys))
 
 
-def _build_wellness_sheet(ws, wellness_assignments):
+def _build_wellness_sheet(ws, wellness_assignments, capacity=1):
     ws.title = "Wellness Wagon"
     ws.freeze_panes = "C3"
     sections = [(s, f"{WELLNESS_SHIFT_TIMES[s][0]}-{WELLNESS_SHIFT_TIMES[s][1]}")
                 for s in ("WAM", "WPM")]
 
-    def cell_for(people, slot_idx):
-        if slot_idx == 0 and people:
-            return ("\n".join(p.full_name for p in sorted(people, key=lambda p: p.full_name)), C_EMT_BG)
-        return ("", C_EMT_BG)
-
-    _weekly_grid(ws, wellness_assignments, sections, ["Volunteer"], cell_for)
+    _weekly_grid(ws, wellness_assignments, sections, [f"W{i + 1}" for i in range(capacity)], _seat_grid_cell)
 
 
 def _build_summary_sheet(ws, people, caps):
@@ -214,8 +194,9 @@ def _build_summary_sheet(ws, people, caps):
     ws.freeze_panes = "A2"
     _header_row(ws, 1, ["Name", "Email", "Role", "Certification", "Ambulance Hours",
                        "Ambulance Shifts", "Campus Hours", "Campus Blocks",
-                       "Ambulance Shortfall", "Campus Shortfall"],
-                [28, 32, 10, 14, 18, 44, 14, 44, 20, 20])
+                       "Ambulance Shortfall", "Campus Shortfall", "Wellness Wagon Shifts",
+                       "Ambulance Availability", "Campus Availability", "Member Warnings"],
+                [28, 32, 10, 14, 18, 44, 14, 44, 20, 20, 44, 52, 52, 52])
     for row, p in enumerate(sorted(people, key=lambda p: p.full_name), 2):
         emt = isinstance(p, Volunteer)
         ambulance = p.assigned_hours if emt else 0
@@ -223,16 +204,23 @@ def _build_summary_sheet(ws, people, caps):
                   ambulance if emt else "—", _fmt_keys(p.assigned) if emt else "—",
                   p.campus_assigned_hours, _fmt_keys(p.campus_assigned),
                   caps.ambulance - ambulance if emt else "—",
-                  caps.campus_for(p) - p.campus_assigned_hours]
+                  caps.campus_for(p) - p.campus_assigned_hours, _fmt_keys(p.wellness_assigned),
+                  _fmt_keys(p.available) if emt else "—", _fmt_keys(p.campus_available),
+                  "; ".join(text for condition, text in (
+                      (emt and ambulance < caps.ambulance, "Ambulance hours below target"),
+                      (p.campus_assigned_hours < caps.campus_for(p), "Campus hours below target"),
+                      (bool(set(p.campus_assigned) & p.campus_soft_conflicts), "Assigned near class conflict"),
+                  ) if condition)]
         for col, value in enumerate(values, 1):
             cell = ws.cell(row, col, value)
             cell.font = _font()
             cell.fill = _fill(C_ALT_ROW if row % 2 == 0 else C_EMT_BG)
-            cell.alignment = _align(wrap=col in (6, 8))
+            cell.alignment = _align(wrap=col in (6, 8, 11, 12, 13, 14))
             cell.border = BORDER
+    ws.auto_filter.ref = ws.dimensions
 
 
-def collect_warnings(schedule, providers, people, caps):
+def collect_warnings(schedule, providers, people, caps, seats=()):
     """Report actual unmet needs, never a fictitious missing BLS truck driver."""
     issues = []
     for key, crew in schedule.ambulance.items():
@@ -242,13 +230,19 @@ def collect_warnings(schedule, providers, people, caps):
         if providers[key] == "ALS" and not any(p.is_evdt for p in crew):
             issues.append(("ALS — NO EVDT", d, kind,
                            "No assigned EVDT to drive while the ALS provider treats during transport"))
+    for (service, key), members in group_seats(seats).items():
+        vacant = [seat.label for seat in members if seat.person is None]
+        if vacant:
+            issues.append(("OPEN SEATS", *key, f"{service}: {', '.join(vacant)} available to fill."))
     for p in sorted(people, key=lambda p: p.full_name):
         if isinstance(p, Volunteer) and p.assigned_hours < caps.ambulance:
             issues.append(("AMBULANCE UNDER HOURS", None, "",
-                           f"{p.full_name}: {p.assigned_hours}/{caps.ambulance}h"))
+                           f"{p.full_name}: {p.assigned_hours}/{caps.ambulance}h. Check offered ambulance shifts in Hour Summary."))
         if p.campus_assigned_hours < caps.campus_for(p):
             issues.append(("CAMPUS UNDER HOURS", None, "",
-                           f"{p.full_name}: {p.campus_assigned_hours}/{caps.campus_for(p)}h"))
+                           f"{p.full_name}: {p.campus_assigned_hours}/{caps.campus_for(p)}h. Check offered Campus blocks in Hour Summary."))
+        for key in sorted(set(p.campus_assigned) & p.campus_soft_conflicts):
+            issues.append(("CLASS OVERLAP", *key, f"{p.full_name}: review the overlap of less than one hour."))
     for stage in schedule.stages:
         if stage.status != "OPTIMAL":
             issues.append(("SOLVER LIMIT", None, "", f"{stage.name}: {stage.status}; optimality not proven"))
@@ -270,14 +264,20 @@ def _build_warnings_sheet(ws, issues):
 
 
 def export_schedule_xlsx(schedule: Schedule, people, providers, caps: HourCaps,
-                         output_path, campus_capacity=2):
+                         output_path, campus_capacity=2, *, seats=None, reviewed=False):
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     wb = Workbook()
-    _build_schedule_sheet(wb.active, schedule.ambulance)
-    _build_campus_sheet(wb.create_sheet(), schedule.campus, campus_capacity)
+    if seats is None:
+        seats = schedule_seats(schedule, providers, campus_capacity,
+                               max(map(len, schedule.wellness.values()), default=1))
+    grouped = group_seats(seats)
+    _build_schedule_sheet(wb.active, {key: values for (service, key), values in grouped.items()
+                                      if service == "Ambulance"})
+    _build_campus_sheet(wb.create_sheet(), {key: values for (service, key), values in grouped.items()
+                                          if service == "Campus Response"}, campus_capacity)
     _build_summary_sheet(wb.create_sheet(), people, caps)
-    _build_warnings_sheet(wb.create_sheet(), collect_warnings(schedule, providers, people, caps))
+    _build_warnings_sheet(wb.create_sheet(), collect_warnings(schedule, providers, people, caps, seats))
     ws = wb.create_sheet("Solver")
     _header_row(ws, 1, ["Priority", "Objective", "Status", "Achieved", "Bound", "Seconds"],
                 [10, 52, 18, 14, 16, 12])
@@ -287,21 +287,29 @@ def export_schedule_xlsx(schedule: Schedule, people, providers, caps: HourCaps,
             ws.cell(row, col, value)
     row = len(schedule.stages) + 3
     ws.cell(row, 1, "Each stage preserves earlier attained values. Bound is upper for maximize, lower for minimize. FEASIBLE is not proof of an optimum.")
+    ws.cell(row + 2, 1, "Default weekend order: Friday and Saturday nights get early crew priority. Saturday and Sunday days get ALS driving and three-person crew priority before fourth night seats.")
+    ws.cell(row + 3, 1, "A shift can only use eligible, available members within the configured work rules. The Hour Summary shows the available shifts for each person.")
+    if reviewed:
+        ws.cell(row + 5, 1, "Assignments were manually reviewed and validated. This file reports the revised schedule.")
+    _build_seats_sheet(wb.create_sheet(), seats)
     wb.save(output_path)
     return str(output_path)
 
 
-def export_wellness_wagon_xlsx(schedule: Schedule, output_path):
+def export_wellness_wagon_xlsx(schedule: Schedule, output_path, *, seats=None, capacity=1):
     """Write the standalone Wellness Wagon schedule for manual monthly-view entry."""
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     wb = Workbook()
-    _build_wellness_sheet(wb.active, schedule.wellness)
+    if seats is None:
+        seats = schedule_seats(Schedule({}, {}, wellness=schedule.wellness), {}, 0, capacity)
+    wellness = {key: values for (service, key), values in group_seats(seats).items() if service == "Wellness Wagon"}
+    _build_wellness_sheet(wb.active, wellness, capacity)
     wb.save(output_path)
     return str(output_path)
 
 
-def print_summary(schedule, people, providers, caps):
+def print_summary(schedule, people, providers, caps, seats=()):
     print("\nSchedule summary")
     print(f"  Ambulance shifts with an EMT: {sum(bool(p) for p in schedule.ambulance.values())}/{len(schedule.ambulance)}")
     print(f"  Ambulance volunteer seats: {sum(map(len, schedule.ambulance.values()))}")
@@ -310,7 +318,7 @@ def print_summary(schedule, people, providers, caps):
         print(f"  Wellness Wagon shifts filled: {sum(bool(p) for p in schedule.wellness.values())}/{len(schedule.wellness)}")
     for stage in schedule.stages:
         print(f"  {stage.name}: {stage.value}, {stage.status}, bound {stage.bound}, {stage.seconds:.2f}s")
-    for kind, d, shift, details in collect_warnings(schedule, providers, people, caps):
+    for kind, d, shift, details in collect_warnings(schedule, providers, people, caps, seats):
         where = f"{d} {shift}: " if d else ""
         print(f"  {kind}: {where}{details}")
 
@@ -347,33 +355,88 @@ def _ambulance_seats(key, people, provider):
     return seats
 
 
+@dataclass(frozen=True)
+class Seat:
+    service: str
+    key: ShiftKey
+    label: str
+    requires: str
+    person: BertMember | None
+
+    @property
+    def identity(self):
+        return self.service, self.key, self.label
+
+
+def schedule_seats(schedule, providers, campus_capacity, wellness_capacity=1):
+    """Build one canonical row per configured seat, including vacancies."""
+    seats = []
+    order = {"AM": 0, "PM": 1, "DAY": 0, "NIGHT": 2}
+    for key in sorted(providers, key=lambda key: (key[0], order[key[1]])):
+        for _, label, requires, person in _ambulance_seats(
+                key, schedule.ambulance.get(key, []), providers[key]):
+            seats.append(Seat("Ambulance", key, "C1" if label == "Driver" else label, requires, person))
+    for service, prefix, assignments, capacity in (
+        ("Campus Response", "D", schedule.campus, campus_capacity),
+        ("Wellness Wagon", "W", schedule.wellness, wellness_capacity),
+    ):
+        for key, people in sorted(assignments.items()):
+            ordered = sorted(people, key=lambda p: (p.full_name, p.email))
+            if len(ordered) > capacity:
+                raise ValueError(f"Export would drop {service} members for {key}")
+            for index in range(capacity):
+                seats.append(Seat(service, key, f"{prefix}{index + 1}", "CREW",
+                                  ordered[index] if index < len(ordered) else None))
+    return seats
+
+
+def group_seats(seats):
+    grouped = defaultdict(list)
+    for seat in seats:
+        grouped[seat.service, seat.key].append(seat)
+    return grouped
+
+
+ASSIGNMENT_HEADER = ("Service", "Date", "Shift", "Seat", "Requires", "Member email", "Name", "Status")
+
+
+def _build_seats_sheet(ws, seats):
+    ws.title = "Assignments"
+    ws["A1"] = "To move someone, copy their email to an eligible open seat and clear the original email cell. Save a review copy, then choose Apply reviewed workbook in Run Scheduler."
+    ws.merge_cells("A1:H1")
+    ws.freeze_panes = "F3"
+    _header_row(ws, 2, ASSIGNMENT_HEADER, [22, 14, 11, 11, 13, 36, 28, 15])
+    for row, seat in enumerate(seats, 3):
+        person = seat.person
+        values = (seat.service, seat.key[0].isoformat(), seat.key[1], seat.label, seat.requires,
+                  person.email if person else "", person.full_name if person else "",
+                  "Assigned" if person else "Open")
+        for col, value in enumerate(values, 1):
+            cell = ws.cell(row, col, value)
+            cell.data_type = "s"
+            if person is None:
+                cell.fill = _fill(C_WARN_BG)
+    ws.auto_filter.ref = f"A2:H{max(2, len(seats) + 2)}"
+
+
 def export_master_schedule_csv(schedule, providers, block_start, output_path,
-                               block, daynum_start=None, campus_capacity=2):
-    """Write rows in the live V3 Master Schedule schema; IDs use MMDD dates."""
-    rows = []
-
-    def row(key, vehicle, seat, requires, person):
-        d, kind = key
-        date_id = f"{d.month:02d}{d.day:02d}"
-        suffix = "C1" if seat == "Driver" else seat
-        shift_id = f"{block}-{date_id}-{kind}-{vehicle}-{suffix}"
-        return [shift_id, f"{d.month}/{d.day}/{d:%y}", kind, vehicle,
-                seat, requires, person.full_name if person else ""]
-
-    shift_order = {"AM": 0, "PM": 1, "DAY": 0, "NIGHT": 2}
-    for key, people in sorted(schedule.ambulance.items(), key=lambda item: (item[0][0], shift_order[item[0][1]])):
-        for vehicle, seat, requires, person in _ambulance_seats(key, people, providers[key]):
-            rows.append(row(key, vehicle, seat, requires, person))
-    for key, people in sorted(schedule.campus.items()):
-        ordered = sorted(people, key=lambda p: p.full_name)
-        if len(ordered) > campus_capacity:
-            raise ValueError(f"Export would drop campus responders for {key}")
-        for i in range(campus_capacity):
-            rows.append(row(key, "CR", f"S{i + 1}", "CREW", ordered[i] if i < len(ordered) else None))
+                               block, daynum_start=None, campus_capacity=2, *, seats=None):
+    """Write ambulance and Campus Response rows in the live V3 schema."""
+    if seats is None:
+        seats = schedule_seats(schedule, providers, campus_capacity,
+                               max(map(len, schedule.wellness.values()), default=1))
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    with output_path.open("w", newline="", encoding="utf-8") as f:
-        writer = csv.writer(f)
+    with output_path.open("w", newline="", encoding="utf-8") as file:
+        writer = csv.writer(file)
         writer.writerow(MASTER_SCHEDULE_HEADER)
-        writer.writerows(rows)
+        for seat in seats:
+            if seat.service == "Wellness Wagon":
+                continue
+            d, kind = seat.key
+            vehicle = "R1" if seat.service == "Ambulance" else "CR"
+            label = "Driver" if seat.label == "C1" else seat.label
+            shift_id = f"{block}-{d:%m%d}-{kind}-{vehicle}-{seat.label}"
+            writer.writerow([shift_id, f"{d.month}/{d.day}/{d:%y}", kind, vehicle, label,
+                             seat.requires, seat.person.full_name if seat.person else ""])
     return str(output_path)

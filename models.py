@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
+from unicodedata import normalize
 
 ShiftKey = tuple[date, str]
 SHIFT_HOURS = {"AM": 6, "PM": 6, "NIGHT": 12, "DAY": 12,
@@ -106,13 +107,15 @@ class BertMember:
     campus_assigned: list[ShiftKey] = field(default_factory=list)
     wellness_assigned: list[ShiftKey] = field(default_factory=list)
     attributes: dict[str, str] = field(default_factory=dict)
+    roster_name: str = field(default="", kw_only=True)
 
     def __post_init__(self):
-        self.email = self.email.strip().lower()
+        self.email = self.email.strip().casefold()
 
     @property
     def full_name(self) -> str:
-        return f"{self.first_name} {self.last_name}".strip()
+        name = self.roster_name or f"{self.first_name} {self.last_name}"
+        return " ".join(normalize("NFC", name).split())
 
     @property
     def is_evdt(self) -> bool:

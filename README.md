@@ -5,50 +5,38 @@ Google Form's **Form Responses** sheet. A ZIP containing that CSV also works.
 The schedule includes volunteer assignments; supervisors are supplied separately.
 Wellness Wagon can be enabled as a separate, manual-entry workbook. It never changes the Master Schedule CSV or writes to Google Sheets.
 
-**Workflow: export responses → configure the block in the local browser editor → run → review the output.** The JSON file remains available for advanced manual editing.
+**Workflow: extract the ZIP → set up the block folder → select the response file → configure and check inputs → solve → review → publish.** The JSON file remains available for advanced manual editing.
 The program reads a downloaded file. It does not connect to or update Google Sheets.
 
-The `main` branch includes the local browser configuration editor and macOS desktop installer. The editor runs on your computer and does not sync live with Google Sheets. The pre-forced-crew version remains on [`legacy-before-forces`](https://github.com/noahlangbo/BEMS-Scheduler/tree/legacy-before-forces).
+The `main` branch includes the local browser configuration editor and a per-block macOS setup launcher. The editor runs on your computer and does not sync live with Google Sheets. The pre-forced-crew version remains on [`legacy-before-forces`](https://github.com/noahlangbo/BEMS-Scheduler/tree/legacy-before-forces).
 
 ## 1. Set up a folder for each block on macOS
 
 1. [Download the latest scheduler ZIP](https://github.com/noahlangbo/BEMS-Scheduler/archive/refs/heads/main.zip) and unzip it. Rename and move the extracted folder where you want to keep this block **before** setup, for example `BEMS Block 4`.
-2. Inside that folder, double-click **Set Up Scheduler.command**. It sets up this folder in place. If macOS blocks it, Control-click and choose **Open**.
+2. Inside that folder, double-click **Set Up Scheduler.command**. It sets up this folder in place. If macOS blocks it, try opening it once, then go to **System Settings → Privacy & Security → Open Anyway**.
 3. Double-click **Open BEMS Editor.command** in the same folder and leave its window open. Use **Run Scheduler.command** from the same folder to check or generate the schedule.
 
 The folder contains the local configuration, `inputs`, `outputs`, and Python environment. If needed, a verified private Python runtime is downloaded into the folder as well. Setup requires internet and does not change system Python. Keep the folder in its chosen location after setup. For the next block, download a fresh ZIP and repeat; it will not reuse an earlier block's settings. Existing installations are not changed. Windows is not supported by this installer.
 
 ## 2. Save the responses for this block
 
-Export the **Form Responses** tab as a CSV. Keep the original question headers
-and response rows; no manual reformatting is needed. The parser supports the
-existing BEMS legacy, shopping-period, and Block 2 forms. A redesigned form may
-need parser changes.
+Download the **Form Responses** tab as a CSV, or download the Google Forms ZIP
+containing its single CSV. In the editor, open **Policy settings** and use
+**Choose response CSV or ZIP**. The editor keeps a local copy in `inputs/` and
+fills the configuration path. Save to use this copy. You can also type a path
+relative to the chosen config file or an absolute path.
 
-Place the CSV in the `inputs` folder inside this block’s scheduler folder.
-
-Put the exported CSV inside `inputs`, rename it `form_responses.csv`, and set
-this entry in `config.json`:
-
-```json
-"form_csv": "inputs/form_responses.csv"
-```
-
-**Already have a ZIP?** You can use it without extracting it. The current Block 2
-configuration points to `inputs/form_responses.csv.zip`. The ZIP must contain exactly one
-CSV. Choose either a plain CSV or a ZIP and make `form_csv` match the file you use.
-Any filename is fine; paths are relative to the folder containing `config.json`.
-
-Response files are private local inputs and are not included in a Git checkout.
-For new or corrected responses, download a fresh export and replace the input
-before running again. An older block's CSV has the right kind of format but the
-wrong availability dates.
+Use **Check inputs** after saving. Preflight checks the file and the saved block
+dates, reports response issues together by row and member, checks forced crews,
+and tests the output locations. Correct the affected response rows, select the
+new file, and save before checking again. Class conflict fields accept blank,
+`none`, `NA`, or `N/A`. Specific dates must fall within the saved block.
 
 When starting a new block, use **Remove crews outside this block** in Forced crews after setting the dates. Existing crews remain visible and removable even when the response file cannot load; saving keeps a backup of the previous configuration.
 
 ## 3. Configure the block
 
-Open the browser editor from the desktop shortcut and update these settings for every new block. The editor validates the provider grid and can build supported priorities and hard requirements without JSON editing. You can still open `config.json` in a text editor for advanced changes:
+Open the browser editor from the launcher in your block folder and update these settings for every new block. The editor validates the provider grid and can build supported priorities and hard requirements without JSON editing. You can still open `config.json` in a text editor for advanced changes:
 
 | Setting | What to enter |
 | --- | --- |
@@ -108,7 +96,7 @@ correction, blackout, different output location, or longer solve time.
 
 ## 4. Generate and review the schedule
 
-Double-click **Run Scheduler.command** inside this block’s scheduler folder. Choose the configuration (press Return for the default), then choose **1** to check without exporting or **2** to generate the files. For a full run, type `EXPORT` when prompted.
+Double-click **Run Scheduler.command** inside this block’s scheduler folder. Choose the configuration (press Return for the default), then choose **1** for preflight, **2** to solve without exporting, or **3** to generate the files. For a full run, type `EXPORT` when prompted.
 
 The program reads responses, solves ambulance and campus assignments together,
 and independently checks the resulting assignments before exporting. A successful
@@ -117,7 +105,7 @@ and the paths to the output files.
 
 | Output | What to review |
 | --- | --- |
-| `outputs/schedule.xlsx` | Open in Excel or import into Google Sheets. **Schedule** shows ambulance assignments; **Campus Response** shows campus assignments; **Hour Summary** lists each person's hours and shortfalls; **Warnings** lists staffing/driver/hour issues; **Solver** records how thoroughly each objective was solved. |
+| `outputs/schedule.xlsx` | Open in Excel or import into Google Sheets. **Schedule** shows ambulance assignments; **Campus Response** shows campus assignments; **Hour Summary** lists each person's hours and shortfalls; **Warnings** lists staffing/driver/hour issues; **Solver** records each objective and result, and **Assignments** lists every configured seat, including open seats. |
 | `outputs/master_schedule.csv` | Volunteer seat rows for the Master Schedule. Review before importing into another system. |
 | `outputs/wellness_wagon.xlsx` | Separate weekday AM/PM Wellness Wagon grid for manual entry into the V3 monthly view. It is not part of the Master Schedule CSV. |
 
@@ -130,11 +118,21 @@ Warnings and Hour Summary before using the schedule:
 
 - `NO AMBULANCE EMT`: no volunteer EMT was assigned alongside the supervisor.
 - `ALS — NO EVDT`: no assigned EVDT to drive while the ALS provider treats during transport.
-- `NO UTILITY DRIVER`: a BLS weekend shift lacks a qualified volunteer for split crew; the supervisor can still drive the ambulance.
+- `OPEN SEATS`: the listed seats are available to fill. An open seat can be allowed by the scheduling policy.
 - `AMBULANCE UNDER HOURS` / `CAMPUS UNDER HOURS`: a person is below that service's target.
 - `SOLVER LIMIT`: the solver returned a valid schedule but did not prove all priority stages optimal. Try increasing `solver_time_limit_s` from `30` to `60`.
 
-Choose **1** in the launcher to solve and validate without writing output files.
+### Review a manual move
+
+1. Save a separate copy of the generated workbook. In **Assignments**, copy the
+   member's email to the intended seat and clear the original email cell. Leave
+   the seat rows, labels, and requirements in place. A swap changes both emails.
+2. In **Run Scheduler**, choose **4** and select that workbook. The scheduler
+   checks eligibility, availability, credentials, caps, rest, and overlap against
+   the saved inputs. It generates the workbook and CSV together after validation.
+3. Review the regenerated **Warnings**, **Assignments**, and **Hour Summary** before
+   publishing. A roster CSV with **BrownEmail** and **Full Name** keeps displayed
+   names consistent with the hours tracker. The scheduler flags ambiguous names.
 
 ## If something goes wrong
 
@@ -144,7 +142,8 @@ Choose **1** in the launcher to solve and validate without writing output files.
 | No scheduling columns match the configured block dates | Check that the input is this block's response export and that the configured dates match it. |
 | Choose ALS or BLS / invalid or outside the block / duplicate provider setting | Complete the provider list, remove old dates, and use either `DAY` or `AM` + `PM` for each weekday. |
 | JSON error | Check quotes and commas in `config.json` and any optional local JSON files. |
-| Missing Python module | Run the downloaded installer again to repair the local environment. |
+| Operation not permitted during setup | Move the extracted folder out of Downloads, or allow Terminal access under Privacy & Security → Files and Folders, then retry. |
+| Incomplete Python environment | Rename the block folder’s `.venv` as instructed by setup, then re-run setup. Keep the block files and inputs in place. |
 | Unknown member role / response timestamp cannot be parsed | Check the original response export. Changed form wording or timestamp formats may require a parser update. |
 | Solver fails with `INFEASIBLE` | Check optional locked assignments for conflicts with availability, hour caps, or work/rest rules. |
 | Solver fails with `UNKNOWN` | Increase `solver_time_limit_s` and retry. |
@@ -382,7 +381,7 @@ rule.
 
 ### Built-in priorities
 
-The editor starts with 18 built-in priorities. You can reorder them; a higher
+The editor starts with 19 built-in priorities. You can reorder them; a higher
 item is optimized before a lower one. They are ordered by default as:
 
 1. Ambulance shifts with an EMT
