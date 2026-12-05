@@ -13,7 +13,7 @@ from forces import crew_options
 from main import run
 from models import Volunteer
 from parse_form import (_build_column_maps, infer_campus_availability,
-                        load_all_responses, parse_class_conflicts)
+                        load_all_responses, parse_class_conflict_blocks, parse_class_conflicts)
 
 D = date(2026, 9, 21)
 HEADERS = ['Timestamp', 'Username', 'Are you an ambulance EMT or BERT member?',
@@ -61,6 +61,26 @@ class InputTests(unittest.TestCase):
                                              'start_shift': 'AM', 'end_shift': 'AM'}])
         self.assertNotIn((D, 'AM'), cfg.providers)
         self.assertEqual(cfg.campus_keys, [(D, 'C'), (D, 'D')])
+
+    def test_closed_shifts_remove_all_services_and_allow_reopening(self):
+        cfg = self.config(shift_providers={f'{D}:AM': 'CLOSED', f'{D}:PM': 'BLS',
+                                           f'{D}:NIGHT': 'CLOSED'},
+                          wellness_wagon={'enabled': True, 'capacity': 1})
+        self.assertEqual(cfg.providers, {(D, 'PM'): 'BLS'})
+        self.assertEqual(cfg.campus_keys, [(D, 'C'), (D, 'D')])
+        self.assertEqual(cfg.wellness_keys, [(D, 'WPM')])
+        reopened = self.config(shift_providers={f'{D}:AM': 'ALS', f'{D}:PM': 'BLS',
+                                                f'{D}:NIGHT': 'BLS'},
+                               wellness_wagon={'enabled': True, 'capacity': 1})
+        self.assertEqual(len(reopened.providers), 3)
+        self.assertEqual(len(reopened.campus_keys), 4)
+        self.assertEqual(len(reopened.wellness_keys), 2)
+
+    def test_closed_forced_crew_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'inactive'):
+            self.config(shift_providers={f'{D}:AM': 'CLOSED', f'{D}:PM': 'BLS',
+                                         f'{D}:NIGHT': 'BLS'},
+                        forced_crews=[{'date': str(D), 'shift': 'AM', 'members': ['a@example.com']}])
 
     def test_invalid_caps_and_dates_are_rejected(self):
         for updates in ({'hours': {'ambulance_emt': 19}}, {'hours': {'campus_emt': -3}},
@@ -115,16 +135,36 @@ class InputTests(unittest.TestCase):
                       blackout_slots={(D, 'B')})
         self.assertEqual(infer_campus_availability(p), {(D, 'A'), (D, 'C'), (D, 'D')})
 
-    def test_class_conflicts_hard_block_every_overlapping_cr_block(self):
-        conflicts = parse_class_conflicts(
-            '2026-09-21 09:30-10:30\n2026-09-21 15:30-16:30', D, D
-        )
-        self.assertEqual(conflicts, {(D, 'A'), (D, 'B'), (D, 'C'), (D, 'D')})
+    def test_class_conflicts_use_current_block3_header_and_threshold(self):
+        maps = _build_column_maps(["Class/lab/conference conflicts"],
+                                  date(2026, 10, 19), date(2026, 11, 15))
+        self.assertEqual(maps["idx_class_conflicts"], 0)
+        hard, soft = parse_class_conflict_blocks(
+            "WEEKLY TUE 13:00-14:20\nWEEKLY TUE 18:30-19:30",
+            date(2026, 10, 19), date(2026, 11, 15))
+        self.assertIn((date(2026, 11, 10), "C"), hard)
+        self.assertNotIn((date(2026, 11, 10), "D"), hard)
+        self.assertIn((date(2026, 11, 10), "D"), soft)
 
-    def test_weekly_class_conflicts_expand_through_the_block(self):
-        conflicts = parse_class_conflicts('WEEKLY MON 09:30-10:30', D, date(2026, 9, 28))
-        self.assertEqual(conflicts, {(D, 'A'), (D, 'B'),
-                                     (date(2026, 9, 28), 'A'), (date(2026, 9, 28), 'B')})
+    def test_class_conflicts_under_hour_are_soft_not_hard(self):
+        raw = '2026-09-21 09:30-10:30\n2026-09-21 15:30-16:30'
+        hard, soft = parse_class_conflict_blocks(raw, D, D)
+        self.assertEqual(hard, set())
+        self.assertEqual(soft, {(D, 'A'), (D, 'B'), (D, 'C'), (D, 'D')})
+        self.assertEqual(parse_class_conflicts(raw, D, D), set())
+
+    def test_weekly_soft_class_conflicts_expand_through_the_block(self):
+        hard, soft = parse_class_conflict_blocks(
+            'WEEKLY MON 09:30-10:30', D, date(2026, 9, 28))
+        self.assertEqual(hard, set())
+        self.assertEqual(soft, {(D, 'A'), (D, 'B'),
+                                (date(2026, 9, 28), 'A'), (date(2026, 9, 28), 'B')})
+
+    def test_sixty_minutes_is_hard_and_59_minutes_is_soft(self):
+        hard, soft = parse_class_conflict_blocks(
+            '2026-09-21 10:00-11:00; 2026-09-21 13:00-13:59', D, D)
+        self.assertEqual(hard, {(D, 'B')})
+        self.assertEqual(soft, {(D, 'C')})
 
     def test_block3_ninety_minute_class_blocks_three_hour_cr_slot(self):
         start, end = date(2026, 10, 19), date(2026, 11, 15)
@@ -137,10 +177,22 @@ class InputTests(unittest.TestCase):
     def test_class_conflict_removes_only_cr_availability_not_ambulance(self):
         row = ['9/18/2026 10:00:00', 'test@example.com', 'Ambulance EMT',
                'Test', 'Person', 'Not a driver', 'AM', '', '', '', '',
-               '2026-09-21 10:30-10:31']
+               '2026-09-21 10:00-11:00']
         emts, _ = self.load([row])
         self.assertEqual(emts[0].available, {(D, 'AM')})
         self.assertEqual(emts[0].campus_available, {(D, 'A')})
+
+    def test_class_conflicts_accept_explicit_am_pm(self):
+        hard, soft = parse_class_conflict_blocks('Weekly Mon 10:00 AM - 10:50 AM', D, D)
+        self.assertEqual(hard, set())
+        self.assertEqual(soft, {(D, 'B')})
+        hard, soft = parse_class_conflict_blocks('2026-09-21 12:00 PM - 1:30 PM', D, D)
+        self.assertEqual(hard, {(D, 'B')})
+        self.assertEqual(soft, {(D, 'C')})
+        with self.assertRaisesRegex(ValueError, 'both'):
+            parse_class_conflict_blocks('Weekly Mon 10:00 - 11:00 AM', D, D)
+        with self.assertRaises(ValueError):
+            parse_class_conflict_blocks('Weekly Mon 13:00 PM - 14:00 PM', D, D)
 
     def test_malformed_class_conflict_is_rejected(self):
         with self.assertRaisesRegex(ValueError, 'Could not parse class-conflict line'):
@@ -196,6 +248,8 @@ class InputTests(unittest.TestCase):
                                  'Driver', 'Person', 'Authorized - Utility 1', 'AM', '', '', '', ''])
                 writer.writerow(['9/18/2026 10:00:00', 'other@example.com', 'Ambulance EMT',
                                  'Other', 'Person', 'Not a driver', 'AM', '', '', '', ''])
+                writer.writerow(['9/18/2026 10:00:00', 'third@example.com', 'Ambulance EMT',
+                                 'Third', 'Person', 'Not a driver', 'AM', '', '', '', ''])
             custom = dict(id='custom:bls-driver', label='BLS driver coverage',
                           service='ambulance', metric='covered_shifts', member_filter='driver',
                           provider='BLS', weekdays=[0], shifts=['AM'], direction='maximize')
@@ -209,8 +263,8 @@ class InputTests(unittest.TestCase):
             path.write_text(json.dumps(cfg))
             with contextlib.redirect_stdout(io.StringIO()):
                 schedule = run(path, check_only=True)
-            self.assertEqual([p.email for p in schedule.ambulance[(D, 'AM')]],
-                             ['driver@example.com'])
+            self.assertIn('driver@example.com', [p.email for p in schedule.ambulance[(D, 'AM')]])
+            self.assertEqual(len(schedule.ambulance[(D, 'AM')]), 2)
             self.assertEqual(schedule.stages[0].value, 1)
 
     def test_forced_crew_is_required_and_respects_hours_and_availability(self):

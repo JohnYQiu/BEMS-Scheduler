@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
+from unicodedata import normalize
 
 ShiftKey = tuple[date, str]
 SHIFT_HOURS = {"AM": 6, "PM": 6, "NIGHT": 12, "DAY": 12,
@@ -57,12 +58,8 @@ def crew_cap(d: date, kind: str) -> int:
 
 
 def ambulance_capacity(d: date, kind: str, provider: str) -> int:
-    """R1 seats visible in Scheduler V3 for the given supervisor type."""
-    if provider == "ALS":
-        return crew_cap(d, kind)
-    # V3 has one BLS daytime crew row (C2) and three BLS night/weekend crew
-    # rows (C2–C4). C1 and C5 are not rendered by its views.
-    return 1 if kind in ("AM", "PM") else 3
+    """Volunteer seat count; supervisors are additional for either provider."""
+    return crew_cap(d, kind)
 
 
 def block_dates(start: date, end: date) -> list[date]:
@@ -103,18 +100,22 @@ class BertMember:
     email: str
     certification: str = "BERT"
     campus_available: set[ShiftKey] = field(default_factory=set)
+    campus_soft_conflicts: set[ShiftKey] = field(default_factory=set)
     wellness_available: set[ShiftKey] = field(default_factory=set)
     blackout_slots: set[ShiftKey] = field(default_factory=set)
     blackout_dates: set[date] = field(default_factory=set)
     campus_assigned: list[ShiftKey] = field(default_factory=list)
     wellness_assigned: list[ShiftKey] = field(default_factory=list)
+    attributes: dict[str, str] = field(default_factory=dict)
+    roster_name: str = field(default="", kw_only=True)
 
     def __post_init__(self):
-        self.email = self.email.strip().lower()
+        self.email = self.email.strip().casefold()
 
     @property
     def full_name(self) -> str:
-        return f"{self.first_name} {self.last_name}".strip()
+        name = self.roster_name or f"{self.first_name} {self.last_name}"
+        return " ".join(normalize("NFC", name).split())
 
     @property
     def is_evdt(self) -> bool:

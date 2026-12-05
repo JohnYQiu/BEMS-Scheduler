@@ -1,5 +1,7 @@
 # Python environment and generated caches
 .venv/
+.runtime/
+.bems-setup.*/
 __pycache__/
 *.py[cod]
 
@@ -7,6 +9,7 @@ __pycache__/
 .claude/
 .DS_Store
 *.local.json
+*.json.bak-*
 
 # Private inputs and generated schedules
 /inputs/
@@ -14,3 +17,6 @@ __pycache__/
 /*.csv
 /*.csv.zip
 /*.xlsx
+
+# Per-block export lock
+*.export.lock
