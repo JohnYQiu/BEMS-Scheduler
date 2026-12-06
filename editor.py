@@ -15,19 +15,23 @@ import webbrowser
 from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from configuration import load_config
 from forces import crew_options, load_volunteers, validate_forced_crews
 from models import all_shift_keys, block_dates
+from main import preflight
+from parse_form import COL_EMAIL, COL_EMAIL_FALLBACK, COL_ROLE, COL_TIMESTAMP, load_all_responses, read_response_rows
 from policy import (CUSTOM_PRIORITY_CATALOG, DEFAULT_OBJECTIVE_ORDER, HARD_REQUIREMENT_CATALOG,
                     OBJECTIVE_LABELS, validate_custom_priorities, validate_hard_requirements,
                     validate_objective_order)
 from rule_catalog import FIELD_CATALOG, FIELD_BY_PATH, OPTIONAL_RULES, RULE_BY_PATH
+from member_attributes import load_attribute_catalog
 
 DEFAULT_PRIORITIES = DEFAULT_OBJECTIVE_ORDER
 ROOT = Path(__file__).resolve().parent
 MAX_BODY = 256_000
+MAX_RESPONSE_BYTES = 25_000_000
 MAX_DAYS = 366
 RESERVED = {"block_start", "block_end", "shift_providers", "objective_order", "custom_priorities", "hard_requirements", "rules"}
 
@@ -63,6 +67,11 @@ def scalar_paths(cfg: dict) -> dict[str, type]:
     for key, value in cfg.items():
         if key not in RESERVED:
             visit(value, [key])
+    # New optional controls should remain available in older local configs after
+    # a code update; their blank value preserves the old behavior.
+    found.setdefault("/form_csv", str)
+    if "/member_attributes_csv" not in found:
+        found["/member_attributes_csv"] = str
     return {pointer: kind for pointer, kind in found.items() if pointer in FIELD_BY_PATH}
 
 
@@ -104,8 +113,8 @@ def build_candidate(original: dict, submitted: dict) -> dict:
         missing = sorted(expected - set(providers)) if isinstance(providers, dict) else []
         extra = sorted(set(providers) - expected) if isinstance(providers, dict) else []
         raise EditorError(f"Provider grid must cover exactly the block shifts; missing: {missing[:4]}, extra: {extra[:4]}")
-    if any(v not in ("ALS", "BLS") for v in providers.values()):
-        raise EditorError("Each shift provider must be ALS or BLS")
+    if any(v not in ("ALS", "BLS", "CLOSED") for v in providers.values()):
+        raise EditorError("Each shift must be ALS, BLS, or CLOSED")
     cfg["shift_providers"] = {key: providers[key] for key in sorted(expected)}
 
     scalar_types = scalar_paths(original)
@@ -222,6 +231,39 @@ def save_config(path: Path, expected_hash: str, submitted: dict) -> Path:
         Path(temp_name).unlink(missing_ok=True)
 
 
+def import_response_file(config_path: Path, name: str, data: bytes) -> str:
+    """Store a form export as a private local copy and return its config-relative path."""
+    headers = {value.strip() for value in read_response_rows(name, data=data)[0]}
+    if (COL_TIMESTAMP not in headers or not {COL_EMAIL, COL_EMAIL_FALLBACK} & headers
+            or not any(COL_ROLE in header for header in headers)):
+        raise EditorError("This file does not have Google Forms response columns. Select the responses download, not a roster or schedule export.")
+    clean = "".join(c if c.isalnum() or c in "._-" else "-" for c in Path(name).name)
+    suffix = Path(clean).suffix.lower()
+    stem = Path(clean).stem[:70].strip(".-") or "responses"
+    inputs = config_path.parent / "inputs"
+    inputs.mkdir(exist_ok=True)
+    destination = inputs / f"{stem}-{_digest(data)}{suffix}"
+    fd, temp_name = tempfile.mkstemp(prefix=".form-import-", dir=inputs)
+    try:
+        with os.fdopen(fd, "wb") as file:
+            file.write(data)
+        os.replace(temp_name, destination)
+    finally:
+        Path(temp_name).unlink(missing_ok=True)
+    return destination.relative_to(config_path.parent).as_posix()
+
+
+def check_response_draft(config_path: Path, request: dict) -> int:
+    _dates_and_keys(request)
+    file_path = request.get("form_csv")
+    if not isinstance(file_path, str) or not file_path.strip():
+        raise EditorError("Choose the downloaded response CSV or ZIP first.")
+    start = date.fromisoformat(request["block_start"])
+    end = date.fromisoformat(request["block_end"])
+    people = load_all_responses(config_path.parent / file_path, start, end)
+    return sum(map(len, people))
+
+
 def make_handler(config_path: Path, token: str):
     html = (ROOT / "editor.html").read_bytes()
 
@@ -268,11 +310,27 @@ def make_handler(config_path: Path, token: str):
                 try:
                     cfg, version = read_config(config_path)
                     _dates_and_keys(cfg)
+                    attribute_catalog = {}
+                    attribute_error = ""
+                    attribute_path = cfg.get("member_attributes_csv")
+                    if attribute_path:
+                        source = Path(attribute_path)
+                        if not source.is_absolute():
+                            source = config_path.parent / source
+                        if source.is_file():
+                            try:
+                                attribute_catalog = load_attribute_catalog(source)
+                            except (OSError, ValueError) as exc:
+                                attribute_error = str(exc)
+                        else:
+                            attribute_error = f"Roster CSV not found: {source}"
                     self._json(200, {"config": cfg, "version": version, "token": token,
                                      "path": str(config_path), "default_priorities": DEFAULT_PRIORITIES,
                                      "priority_labels": OBJECTIVE_LABELS,
                                      "custom_priority_catalog": CUSTOM_PRIORITY_CATALOG,
                                      "hard_requirement_catalog": HARD_REQUIREMENT_CATALOG,
+                                     "member_attribute_catalog": attribute_catalog,
+                                     "member_attribute_error": attribute_error,
                                      "field_catalog": FIELD_CATALOG, "rule_catalog": OPTIONAL_RULES,
                                      "scalar_paths": list(scalar_paths(cfg))})
                 except (OSError, ValueError, json.JSONDecodeError) as exc:
@@ -283,7 +341,28 @@ def make_handler(config_path: Path, token: str):
         def do_POST(self):
             if not self._local_request() or not secrets.compare_digest(self.headers.get("X-Editor-Token", ""), token):
                 return self._json(403, {"error": "Local request and editor token required"})
-            if urlsplit(self.path).path != "/api/save":
+            route = urlsplit(self.path).path
+            if route == "/api/preflight":
+                try:
+                    config = load_config(config_path)
+                    people, warnings = preflight(config)
+                    return self._json(200, {"members": len(people), "warnings": warnings,
+                                            "block": f"{config.dates[0]} through {config.dates[-1]}"})
+                except (OSError, ValueError, TypeError, KeyError) as exc:
+                    return self._json(400, {"error": str(exc)})
+            if route == "/api/import-responses":
+                if self.headers.get("Content-Type") != "application/octet-stream":
+                    return self._json(415, {"error": "Select a CSV or ZIP in the file picker."})
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < length <= MAX_RESPONSE_BYTES:
+                        raise EditorError("Select a nonempty CSV or ZIP under 25 MB.")
+                    name = unquote(self.headers.get("X-Response-Filename", ""))
+                    relative = import_response_file(config_path, name, self.rfile.read(length))
+                    return self._json(200, {"path": relative})
+                except (OSError, ValueError) as exc:
+                    return self._json(400, {"error": str(exc)})
+            if route not in ("/api/save", "/api/check-responses"):
                 return self._json(404, {"error": "Not found"})
             if self.headers.get("Content-Type", "").split(";", 1)[0] != "application/json":
                 return self._json(415, {"error": "Expected JSON"})
@@ -294,6 +373,8 @@ def make_handler(config_path: Path, token: str):
                 payload = json.loads(self.rfile.read(length))
                 if not isinstance(payload, dict):
                     raise EditorError("Expected a JSON object")
+                if route == "/api/check-responses":
+                    return self._json(200, {"members": check_response_draft(config_path, payload)})
                 backup = save_config(config_path, payload.get("version"), payload.get("config"))
                 _, version = read_config(config_path)
                 self._json(200, {"ok": True, "backup": str(backup), "version": version})

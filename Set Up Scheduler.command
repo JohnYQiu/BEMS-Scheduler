@@ -1,5 +1,5 @@
 #!/bin/bash
-# Double-click from a downloaded/extracted BEMS-Scheduler folder. Never updates an existing installation.
+# Set up the downloaded block folder in place; never replace an existing setup.
 set -euo pipefail
 
 pause() { printf '\nPress Return to close this window... '; read -r _answer || true; }
@@ -9,43 +9,39 @@ finish() {
   status=$?
   trap - EXIT
   if [[ -n "$stage" && -d "$stage" ]]; then rm -rf -- "$stage"; fi
-  if (( status != 0 )); then printf '\nInstallation did not complete. Your existing Desktop files were not changed.\n' >&2; fi
+  if (( status != 0 )); then printf '\nSetup did not complete. Existing block files were not replaced.\n' >&2; fi
   pause
   exit "$status"
 }
 trap finish EXIT
 
 source_dir=$(cd -- "$(dirname -- "$0")" && pwd -P) || fail 'Cannot locate the extracted project folder.'
-desktop="$HOME/Desktop"
-target="$desktop/BEMS Scheduler"
-[[ -d "$desktop" ]] || fail "Desktop directory does not exist: $desktop"
-[[ -f "$source_dir/main.py" && -f "$source_dir/editor.py" && -f "$source_dir/editor.html" && -f "$source_dir/requirements.txt" && -f "$source_dir/config.json" ]] || fail 'Required project files are missing. Extract the complete repository first.'
-[[ ! -e "$target" && ! -L "$target" ]] || fail "The destination already exists: $target. Move or rename it yourself first; this installer will not overwrite it."
-printf 'Installing a separate clean copy at:\n  %s\n\n' "$target"
-printf 'Only program files, supplied configurations, documentation, and launchers are copied.\n'
-printf 'Local inputs, outputs, backups, .git, .venv, and *.local.json are not copied.\n'
-printf 'If needed, a private Python runtime will be downloaded and SHA-256 verified. Python dependencies also require internet access. No sudo or system-wide changes are used.\n\n'
-printf 'Continue? [y/N] '; read -r answer || fail 'No answer received.'
-[[ "$answer" == [yY] || "$answer" == [yY][eE][sS] ]] || { printf 'Canceled.\n'; exit 0; }
-
-stage=$(mktemp -d "$desktop/.BEMS-Scheduler-install.XXXXXXXX") || fail 'Could not create a temporary installation directory on Desktop.'
-# Explicit allowlist: never recursively copy arbitrary contents from an extracted folder.
-for file in main.py editor.py editor.html rule_catalog.py forces.py configuration.py models.py output.py parse_form.py policy.py solver.py validation.py requirements.txt config.json config_f26b3.json README.md OFFICER_GUIDE.md .gitignore 'Install on Desktop.command' 'Open BEMS Editor.command' 'Run Scheduler.command'; do
-  if [[ -f "$source_dir/$file" && ! -L "$source_dir/$file" ]]; then
-    cp -p -- "$source_dir/$file" "$stage/$file" || fail "Could not copy $file"
-  elif [[ "$file" != config_f26b3.json && "$file" != README.md && "$file" != OFFICER_GUIDE.md && "$file" != .gitignore ]]; then
-    fail "Required source file is missing or is a symbolic link: $file"
-  fi
-done
-if [[ -d "$source_dir/tests" && ! -L "$source_dir/tests" ]]; then
-  mkdir -- "$stage/tests"
-  for test_file in "$source_dir"/tests/*.py; do
-    [[ -f "$test_file" && ! -L "$test_file" ]] || continue
-    cp -p -- "$test_file" "$stage/tests/$(basename -- "$test_file")"
-  done
+if [[ ! -r "$source_dir/setup_checks.sh" ]]; then
+  fail 'Cannot read setup_checks.sh. Open the complete extracted scheduler folder and check Terminal’s access to Downloads in Privacy & Security.'
 fi
-chmod +x "$stage"/*.command || fail 'Could not set launcher permissions.'
-printf '\nCopied clean program files. Checking for Python 3.11, 3.12, or 3.13...\n'
+source "$source_dir/setup_checks.sh"
+check_setup_source "$source_dir" main.py editor.py editor.html requirements.txt config.json \
+  models.py configuration.py parse_form.py solver.py validation.py output.py review.py policy.py \
+  forces.py member_attributes.py rule_catalog.py \
+  'Set Up Scheduler.command' 'Open BEMS Editor.command' 'Run Scheduler.command' || exit 1
+
+if [[ -e "$source_dir/.venv" || -L "$source_dir/.venv" ]]; then
+  if "$source_dir/.venv/bin/python" -c 'import openpyxl; from ortools.sat.python import cp_model' >/dev/null 2>&1; then
+    printf 'Setup is already complete in %s. Open the editor in this folder.\n' "$source_dir"
+    exit 0
+  fi
+  fail "An incomplete environment already exists at $source_dir/.venv. Rename only that folder and run setup again. Your block inputs and outputs can stay where they are."
+fi
+printf 'If macOS blocks another launcher, open it once, then choose Open Anyway in System Settings > Privacy & Security.\n' 
+printf 'Setting up this block folder:\n  %s\n\n' "$source_dir"
+printf 'The editor, configuration, inputs and outputs stay in this folder.\n'
+printf 'Internet access is needed for Python dependencies and, if needed, a private Python runtime.\n\n'
+printf 'Continue? [y/N] '
+read -r answer || fail 'No answer received.'
+[[ "$answer" == [yY] || "$answer" == [yY][eE][sS] ]] || { printf 'Canceled.\n'; exit 0; }
+stage=$(mktemp -d "$source_dir/.bems-setup.XXXXXXXX") || fail 'Could not create a temporary setup folder.'
+prepare_launchers "$source_dir" 'Set Up Scheduler.command' 'Open BEMS Editor.command' 'Run Scheduler.command' || exit 1
+printf '\nChecking for Python 3.11, 3.12, or 3.13...\n'
 
 setup_environment() {
   local python_exe="$1"
@@ -56,7 +52,7 @@ setup_environment() {
     return 1
   fi
   # Binary wheels only: never run a dependency source build. Pip alone contacts its configured index.
-  if "$stage/.venv/bin/python" -m pip install --only-binary=:all: -r "$stage/requirements.txt"; then
+  if "$stage/.venv/bin/python" -m pip install --only-binary=:all: -r "$source_dir/requirements.txt"; then
     printf 'Dependencies installed.\n'
     return 0
   fi
@@ -66,7 +62,7 @@ setup_environment() {
 }
 
 # If no suitable Python is already available, install a pinned, checksum-verified
-# standalone runtime in this user's Application Support folder. This does not
+# standalone runtime inside this block folder. This does not
 # modify macOS, PATH, shell profiles, or require administrator privileges.
 ensure_private_python() {
   local machine arch filename url checksum runtime_parent runtime_dir temp_dir
@@ -82,7 +78,7 @@ ensure_private_python() {
     x86_64) checksum='bd085c51e960f00ee33b630e2b13ac90fe90cdc3da25a0f0bc0719b1294920bf' ;;
   esac
   url="https://github.com/astral-sh/python-build-standalone/releases/download/20261009/${filename/+/%2B}"
-  runtime_parent="$HOME/Library/Application Support/BEMS Scheduler"
+  runtime_parent="$source_dir/.runtime"
   runtime_dir="$runtime_parent/cpython-3.13.16-20261009-${arch}"
   mkdir -p -- "$runtime_parent" || { printf 'Could not create the per-user Python runtime folder: %s\n' "$runtime_parent" >&2; return 1; }
 
@@ -150,27 +146,18 @@ for candidate in python3.11 python3.12 python3.13 python3 \
 done
 
 if (( installed == 0 )); then
-  ensure_private_python || fail 'Could not install a verified private Python runtime. Your existing Desktop files were not changed.'
+  ensure_private_python || fail 'Could not install a verified private Python runtime.'
   setup_environment "$PRIVATE_PYTHON" || fail 'Python is ready, but the pinned binary dependencies could not be installed. Check the pip messages above and retry when the package index is reachable.'
 fi
 
-# venv console-script shebangs retain the staging path, so launchers and documented
-# commands invoke .venv/bin/python directly. The base Python stays at a stable path,
-# including the private runtime under Application Support when bootstrap was needed.
-[[ ! -e "$target" && ! -L "$target" ]] || fail "Destination appeared during setup: $target. Nothing was overwritten."
-# macOS mv -n refuses to replace a newly appeared target; check stage existence to detect a race.
-mv -n -- "$stage" "$target" || fail 'Could not move the prepared project into place.'
-[[ ! -e "$stage" ]] || fail "Destination appeared during setup: $target. Nothing was overwritten."
+# Create required folders before committing the completed environment.
+mkdir -p -- "$source_dir/inputs" "$source_dir/outputs" || fail 'Could not create input and output folders.'
+# Keep the environment and every block-specific artifact inside this folder.
+[[ ! -e "$source_dir/.venv" && ! -L "$source_dir/.venv" ]] || fail 'An environment appeared during setup; nothing was replaced.'
+mv -n -- "$stage/.venv" "$source_dir/.venv" || fail 'Could not place the environment in the block folder.'
+[[ ! -e "$stage/.venv" ]] || fail 'An environment appeared during setup; nothing was replaced.'
+rm -rf -- "$stage"
 stage=''
-printf '\nInstalled at %s\n' "$target"
-printf 'Open the launchers inside that folder, or use the optional Desktop shortcuts below.\n'
-for file in 'Open BEMS Editor.command' 'Run Scheduler.command'; do
-  shortcut="$desktop/$file"
-  if [[ -e "$shortcut" || -L "$shortcut" ]]; then
-    printf 'Skipped existing Desktop shortcut: %s\n' "$shortcut"
-  else
-    # -n is a second no-clobber safeguard against a concurrent new file.
-    cp -n -- "$target/$file" "$shortcut" || printf 'Could not create optional shortcut: %s\n' "$shortcut" >&2
-  fi
-done
-printf '\nNext: add the private form CSV/ZIP under inputs, check the selected config, and run --check before a full export.\n'
+printf '\nReady: %s\n' "$source_dir"
+printf 'Use Open BEMS Editor.command and Run Scheduler.command in this folder.\n'
+printf 'Choose this block’s CSV or ZIP in the editor. Generated files appear in outputs.\n'

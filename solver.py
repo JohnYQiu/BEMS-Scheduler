@@ -14,7 +14,7 @@ from models import (
     WEEKEND_PRIORITY_LABELS, ambulance_capacity, weekend_priority,
 )
 from policy import (DEFAULT_OBJECTIVE_ORDER, OBJECTIVE_LABELS, validate_custom_priorities,
-                    validate_hard_requirements, validate_objective_order)
+                    validate_hard_requirements, validate_objective_order, member_matches)
 
 
 def _present(model, variables, name):
@@ -34,23 +34,6 @@ def _at_least(model, variables, minimum, name):
     return enough
 
 
-def _matches_member(person, selected):
-    """Match a form-derived role/driver status; never alter eligibility."""
-    if selected == "any":
-        return True
-    if selected == "driver":
-        return person.is_driver
-    if selected == "evdt":
-        return person.is_evdt
-    if selected == "auth":
-        return person.certification == "Auth"
-    if selected == "non_driver":
-        return not person.is_driver
-    if selected == "emt":
-        return isinstance(person, Volunteer)
-    return not isinstance(person, Volunteer)  # validated value: bert
-
-
 def _custom_objective(model, rule, people, providers, by_service):
     """Build a soft expression from supported, validated assignment filters."""
     terms = []
@@ -61,7 +44,7 @@ def _custom_objective(model, rule, people, providers, by_service):
             continue
         if rule["service"] == "ambulance" and rule["provider"] != "any" and providers[key] != rule["provider"]:
             continue
-        selected = [var for pi, var in entries if _matches_member(people[pi], rule["member_filter"])]
+        selected = [var for pi, var in entries if member_matches(people[pi], rule)]
         if rule["metric"] == "covered_shifts":
             terms.append(_present(model, selected, f"{rule['id']}_{key[0]}_{key[1]}"))
         elif rule["metric"] == "hours":
@@ -204,7 +187,7 @@ def solve_schedule(
                 continue
             if rule["service"] == "ambulance" and rule["provider"] != "any" and providers[key] != rule["provider"]:
                 continue
-            matching = [var for pi, var in entries if _matches_member(people[pi], rule["member_filter"])]
+            matching = [var for pi, var in entries if member_matches(people[pi], rule)]
             model.add(sum(matching) >= rule["min_people"])
 
     # A/B/C/D are occupancy segments, not mandatory assignment bundles.
@@ -212,7 +195,7 @@ def solve_schedule(
         tuple(int(start <= i < end) for i in range(4))
         for start in range(4) for end in range(start + 1, 5)
     ]
-    amb_hours, cr_hours = [], []
+    amb_hours, cr_hours, ambulance_targets = [], [], []
     for pi, person in enumerate(people):
         assignments = by_person[pi]
         ambulance_hours = sum(SHIFT_HOURS[k[1]] * v for k, v in assignments if (pi, k) in x)
@@ -220,6 +203,11 @@ def solve_schedule(
         model.add(ambulance_hours <= caps.ambulance)
         model.add(campus_hours <= caps.campus_for(person))
         amb_hours.append(ambulance_hours)
+        if isinstance(person, Volunteer) and caps.ambulance and not isinstance(ambulance_hours, int):
+            meets_target = model.new_bool_var(f"ambulance_target_{pi}")
+            model.add(ambulance_hours == caps.ambulance).only_enforce_if(meets_target)
+            model.add(ambulance_hours < caps.ambulance).only_enforce_if(meets_target.Not())
+            ambulance_targets.append(meets_target)
         cr_hours.append(campus_hours)
         days = defaultdict(list)
         for key, var in assignments:
@@ -313,6 +301,7 @@ def solve_schedule(
         add_weekend_objective(rank, "seats", "volunteer seats filled")
     objectives.extend([
         ("Ambulance hours within caps", sum(amb_hours)),
+        ("EMTs who meet their ambulance-hours target", sum(ambulance_targets)),
         ("Campus blocks with a responder", sum(campus_coverage)),
         ("Campus hours within caps", sum(cr_hours)),
         ("Wellness Wagon shifts filled", sum(v for entries in wellness_by_key.values() for _, v in entries)),
@@ -331,6 +320,13 @@ def solve_schedule(
             rule["direction"],
         )
     objectives = [objective_by_id[identifier] for identifier in objective_order]
+    # Avoid sub-hour class conflicts after all higher-priority objectives tie.
+    soft_conflict_count = sum(
+        var for key, entries in cr_by_key.items()
+        for pi, var in entries if key in people[pi].campus_soft_conflicts
+    )
+    if not isinstance(soft_conflict_count, int):
+        objectives.append(("Avoid sub-hour class conflicts", -soft_conflict_count))
     values, stages = _optimize(model, objectives, time_limit_s, workers)
     result = Schedule(
         {k: [] for k in sorted(providers)},
